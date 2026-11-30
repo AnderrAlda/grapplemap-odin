@@ -276,3 +276,40 @@ test_run_app_image_exits_before_window :: proc(t: ^testing.T) {
 		EXIT_USAGE_ERROR,
 	)
 }
+
+@(test)
+test_parse_args_show :: proc(t: ^testing.T) {
+	s, ok := parse_args({"app", "--show", "t12", "--load", "db.txt"})
+	testing.expect(t, ok)
+	testing.expect_value(t, s.show, "t12")
+	s, ok = parse_args({"app"})
+	testing.expect(t, ok)
+	testing.expect_value(t, s.show, "")
+
+	_, ok = parse_args({"app", "--show"})
+	testing.expect(t, !ok, "--show without an entity is a usage error")
+	_, ok = parse_args({"app", "--show", "p1", "--image", "p1", "a.png"})
+	testing.expect(t, !ok, "--show and --image are exclusive")
+}
+
+@(test)
+test_run_app_show_exits_before_window :: proc(t: ^testing.T) {
+	fixture := #directory + "/../tests/fixtures/tiny_db.txt" // positions `A` (p0) and an anonymous p1, transition `T`
+	missing := #directory + "/../tests/fixtures/does-not-exist.txt"
+
+	state, _ := parse_args({"app", "--show", "no such entity", "--load", fixture})
+	testing.expect_value(t, run_with_default_db(&state, missing), EXIT_USAGE_ERROR)
+
+	// No `--load` and an unreadable default database: `--show` cannot be resolved.
+	state, _ = parse_args({"app", "--show", "p0"})
+	testing.expect_value(t, run_with_default_db(&state, missing), EXIT_IO_ERROR)
+
+	state, _ = parse_args({"app", "--show", "p0", "--load", missing})
+	testing.expect_value(t, run_with_default_db(&state, fixture), EXIT_IO_ERROR)
+
+	// `--headless --load` with a valid `--show` (a position, then a transition) stops before the window.
+	state, _ = parse_args({"app", "--headless", "--show", "p1", "--load", fixture})
+	testing.expect_value(t, run_with_default_db(&state, missing), 0)
+	state, _ = parse_args({"app", "--headless", "--show", "T", "--load", fixture})
+	testing.expect_value(t, run_with_default_db(&state, missing), 0)
+}

@@ -1,0 +1,131 @@
+package main
+
+import "app:core"
+import "app:render"
+import "app:ui"
+import "core:fmt"
+import rl "vendor:raylib"
+
+// The window: the interactive viewer (`run_viewer`) or, with no database, a placeholder (`run_placeholder`).
+
+NO_DATABASE_TEXT :: "no database: use --load <file>"
+EMPTY_DATABASE_TEXT :: "database has no positions"
+
+// open_window opens the resizable, HiDPI, vsynced, 4× MSAA window. `Esc` is the viewer's `Back`, so raylib's exit key
+// is disabled: the window closes with its button.
+@(private = "file")
+open_window :: proc(state: ^App_State) -> bool {
+	flags := rl.ConfigFlags{.WINDOW_RESIZABLE, .WINDOW_HIGHDPI, .VSYNC_HINT, .MSAA_4X_HINT}
+	if state.headless {
+		flags += {.WINDOW_HIDDEN}
+	}
+	rl.SetConfigFlags(flags)
+	rl.InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_TITLE)
+	if !rl.IsWindowReady() {
+		// No CloseWindow here: raylib never set up rlgl, and closing would dereference its null GL procs.
+		fmt.eprintln("error: no GL context")
+		return false
+	}
+	rl.SetTargetFPS(TARGET_FPS) // VSYNC_HINT is only a hint (hidden windows, Xvfb)
+	rl.SetExitKey(.KEY_NULL)
+	return true
+}
+
+// run_placeholder shows `text` until the window closes (or `--frames` frames). Returns the exit code.
+@(private)
+run_placeholder :: proc(state: ^App_State, text: string) -> int {
+	if !open_window(state) {
+		return EXIT_RENDER_ERROR
+	}
+	defer rl.CloseWindow()
+	frame := 0
+	for !rl.WindowShouldClose() {
+		rl.BeginDrawing()
+		rl.ClearBackground(BACKGROUND)
+		rl.DrawText(fmt.ctprintf("%s", text), 32, 32, 24, rl.RAYWHITE)
+		rl.EndDrawing()
+		free_all(context.temp_allocator)
+		frame += 1
+		if state.max_frames > 0 && frame >= state.max_frames {
+			break
+		}
+	}
+	return 0
+}
+
+// run_viewer opens the window and runs the viewer on `g` starting at `start`. Per frame: actions → `viewer_apply`,
+// camera input → `camera_apply`, `viewer_update` → `camera_follow` → `draw_scene`. Returns the exit code.
+@(private)
+run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) -> int {
+	v: ui.Viewer // by pointer only: `playing.path` borrows `v.path`
+	defer ui.viewer_destroy(&v)
+	if err := ui.viewer_init(&v, g, start); err != nil {
+		fmt.eprintln(format_load_error(err, context.temp_allocator))
+		return EXIT_LOAD_ERROR
+	}
+	if !open_window(state) {
+		return EXIT_RENDER_ERROR
+	}
+	defer rl.CloseWindow()
+	scene: render.Reference_Renderer
+	if err := render.reference_init(&scene); err != .None {
+		fmt.eprintfln("error: reference renderer: %v", err)
+		return EXIT_RENDER_ERROR
+	}
+	defer render.reference_destroy(&scene)
+
+	shown := ui.viewer_update(&v, g, 0)
+	cam := render.viewer_camera(shown)
+	actions: [dynamic]ui.Action
+	defer delete(actions)
+
+	frame := 0
+	for !rl.WindowShouldClose() {
+		dt := f64(rl.GetFrameTime())
+
+		clear(&actions)
+		ui.poll_actions(&actions)
+		for a in actions {
+			if err := ui.viewer_apply(&v, g, a); err != nil {
+				fmt.eprintln(format_load_error(err, context.temp_allocator))
+			}
+		}
+
+		input: ui.Camera_Input
+		input.keys, input.reset = ui.poll_camera_keys()
+		if rl.IsMouseButtonDown(.LEFT) {
+			d := rl.GetMouseDelta()
+			input.drag = {f64(d.x), f64(d.y)}
+		}
+		input.wheel = f64(rl.GetMouseWheelMove())
+		ui.camera_apply(&cam, input, dt)
+
+		shown = ui.viewer_update(&v, g, dt)
+		render.camera_follow(&cam, render.camera_offset_for(shown), dt)
+
+		rl.BeginDrawing()
+		// A minimised window can report a zero size: skip drawing (the clock keeps running), no NaN projection.
+		if w, h := rl.GetRenderWidth(), rl.GetRenderHeight(); w > 0 && h > 0 {
+			aspect := f64(w) / f64(h)
+			if err := render.draw_scene(
+				&scene,
+				shown,
+				cam,
+				aspect,
+				render.COLOR_BACKGROUND_WHITE,
+				.Quads,
+			); err != .None {
+				rl.EndDrawing()
+				fmt.eprintfln("error: draw: %v", err)
+				return EXIT_RENDER_ERROR
+			}
+		}
+		rl.EndDrawing()
+		free_all(context.temp_allocator)
+		frame += 1
+		if state.max_frames > 0 && frame >= state.max_frames {
+			break
+		}
+	}
+	return 0
+}
