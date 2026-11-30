@@ -1,7 +1,7 @@
 # tools/golden
 
 Pinned image for rendering **our** images reproducibly. It is used by `./build.sh golden-measure` (comparison with
-the oracle PNGs, #204) and later by `./build.sh test-golden` (#200). The repo is mounted at `/repo` and never
+the oracle PNGs, #204) and by `./build.sh test-golden` (#200). The repo is mounted at `/repo` and never
 copied, which means the `reference/GrappleMap` submodule has to be initialised.
 
 ## What it pins
@@ -58,3 +58,19 @@ In `build/golden-measure/<grid>-<depth>/` it leaves:
 - `-side.png`: ours | oracle | diff.
 
 The numbers are recorded in ADR 0006 ("Measurement").
+
+## test-golden
+`./build.sh test-golden [--update]` runs the package `tests/golden_runner` in this image (`xvfb-run odin test`, no
+`-sanitize:address`: Mesa leaks inside the driver; our allocations are checked by Odin's tracking allocator).
+
+- The cases are the data table `GOLDEN_SET` in `tests/golden_runner/set.odin`: the six oracle positions
+  (`p96 p165 p223 p267 p288 p304`), `p96-mirror`, `p96-swap` and `mid-t337` (the middle of transition 337, pinned by
+  number: if the DB changes its `from` node or its position count the case fails with `Edge_Changed`). All at
+  480×360, heading N, `render.IMAGE_OPTIONS_DEFAULT`.
+- One test proc owns the GL context. For each case it renders, decodes `tests/golden/<name>.png` and compares the
+  pixels exactly: no tolerance (ADR 0006 d5's tolerance is against the oracle, not between our own images).
+- On a difference it writes `tests/golden/_actual/<name>.png` and `<name>-diff.png` (differing pixels in magenta)
+  and goes on, so every case is reported. The CI job uploads that directory.
+- `--update` writes the PNGs instead of comparing. **Only with Ander's OK** (CLAUDE.md): regenerate, run
+  `golden-measure` to check the six oracle positions are still within ADR 0006 d5, and show the images.
+- The pure helpers (pixel comparison, case builder) are unit-tested in the same package without GL.
