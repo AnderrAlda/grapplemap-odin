@@ -9,7 +9,7 @@ OUT="build"
 BIN="$OUT/grapplemap"
 TEST_PKGS=(src src/core src/render src/ui src/editor tests/fidelity tools/golden/measure)
 # Odin dirs formatted and fmt-checked besides src/ (bench/ only once it exists).
-FMT_DIRS=(src tests/fidelity bench tools/golden/measure)
+FMT_DIRS=(src tests/fidelity tests/golden_runner bench tools/golden/measure)
 
 # AddressSanitizer: Linux and macOS. Skipped on macOS CI runners, where the Odin-bundled
 # LLVM and Apple's ASan runtime disagree on the ASan ABI version (link error).
@@ -75,6 +75,7 @@ cmd_check() {
 	odin check src $COLLECTION $VET
 	odin check src/render $COLLECTION $VET -no-entry-point
 	odin check tests/fidelity $COLLECTION $VET -no-entry-point
+	odin check tests/golden_runner $COLLECTION $VET -no-entry-point
 	odin check tools/golden/measure $VET
 	[ -d bench ] && ls bench/*.odin >/dev/null 2>&1 && odin check bench $COLLECTION $VET
 	return 0
@@ -138,13 +139,49 @@ cmd_test() {
 	done
 }
 
-cmd_test_golden() {
-	[ -d tests/golden_runner ] || { echo "golden tests arrive in phase 3; nothing to run."; return 0; }
-	odin test tests/golden_runner $COLLECTION $VET -define:GOLDEN_UPDATE="${1:-}" -out:"$OUT/test-golden"
-}
-
 GOLDEN_IMAGE="grapplemap-golden"
 ORACLE_IMAGES="tests/fixtures/oracle/images"
+
+# golden_image: builds the pinned image (cached unless tools/golden/Dockerfile changed).
+golden_image() {
+	command -v docker >/dev/null || { echo "error: docker not found; the golden targets need Docker" >&2; return 1; }
+	docker build -q --platform linux/amd64 -t "$GOLDEN_IMAGE" -f tools/golden/Dockerfile tools/golden >/dev/null
+}
+
+# golden_inner_guard NAME: the inner targets only run inside the pinned image, with the pinned Odin.
+golden_inner_guard() {
+	[ -f /opt/VERSIONS ] || { echo "$1 runs inside tools/golden/Dockerfile (./build.sh ${1%-inner})"; return 1; }
+	[ "$(cat /opt/odin/RELEASE)" = "$(cat .odin-version)" ] ||
+		{ echo "tools/golden/Dockerfile has Odin $(cat /opt/odin/RELEASE), .odin-version says $(cat .odin-version)"; return 1; }
+}
+
+# test-golden [--update]: renders the golden set (tests/golden_runner/set.odin) in the pinned Mesa image and compares
+# it, pixel for pixel, with tests/golden/*.png. --update rewrites the PNGs instead (only with Ander's OK, CLAUDE.md).
+# On a difference tests/golden/_actual/ gets the actual image and a diff per failing case. Needs Docker and the
+# reference/GrappleMap submodule; not part of `ci` (the CI `golden` job runs it).
+cmd_test_golden() {
+	case "${1:-}" in
+	"" | --update) ;;
+	*) echo "usage: ./build.sh test-golden [--update]" >&2; return 2 ;;
+	esac
+	[ -f reference/GrappleMap/GrappleMap.txt ] || { echo "error: reference/GrappleMap not initialised (git submodule update --init)" >&2; return 1; }
+	golden_image
+	find tests/golden/_actual -mindepth 1 -delete 2>/dev/null || true
+	docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" -v "$PWD":/repo "$GOLDEN_IMAGE" \
+		./build.sh test-golden-inner "$@"
+}
+
+# test-golden-inner: the part of test-golden that runs inside the image. No -sanitize:address: Mesa leaks inside the
+# driver; our allocations are checked by Odin's tracking allocator (ODIN_TEST_FAIL_ON_BAD_MEMORY).
+cmd_test_golden_inner() {
+	local update=false
+	[ "${1:-}" = --update ] && update=true
+	golden_inner_guard test-golden-inner || return 1
+	mkdir -p "$OUT"
+	cat /opt/VERSIONS
+	xvfb-run -a odin test tests/golden_runner $COLLECTION $VET -define:GOLDEN_UPDATE="$update" \
+		-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$OUT/test-golden"
+}
 
 # golden-measure [lines|quads] [16|raylib] (default: lines 16, as render.IMAGE_OPTIONS_DEFAULT): renders the oracle's images (one per $ORACLE_IMAGES/p<N>-480x360.png) in
 # the pinned Mesa image (tools/golden/Dockerfile) with that grid style and depth, twice, and prints per image the
@@ -155,7 +192,7 @@ cmd_golden_measure() {
 	"lines 16" | "lines raylib" | "quads 16" | "quads raylib") ;;
 	*) echo "usage: ./build.sh golden-measure [lines|quads] [16|raylib]"; return 2 ;;
 	esac
-	docker build -q --platform linux/amd64 -t "$GOLDEN_IMAGE" -f tools/golden/Dockerfile tools/golden >/dev/null
+	golden_image
 	docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" -v "$PWD":/repo "$GOLDEN_IMAGE" \
 		./build.sh golden-measure-inner "$grid" "$depth"
 }
@@ -164,9 +201,7 @@ cmd_golden_measure() {
 cmd_golden_measure_inner() {
 	local grid="${1:-lines}" depth="${2:-16}" out f base n run det stats
 	out="$OUT/golden-measure/$grid-$depth"
-	[ -f /opt/VERSIONS ] || { echo "golden-measure-inner runs inside tools/golden/Dockerfile (./build.sh golden-measure)"; return 1; }
-	[ "$(cat /opt/odin/RELEASE)" = "$(cat .odin-version)" ] ||
-		{ echo "tools/golden/Dockerfile has Odin $(cat /opt/odin/RELEASE), .odin-version says $(cat .odin-version)"; return 1; }
+	golden_inner_guard golden-measure-inner || return 1
 	mkdir -p "$out"
 	odin build src $COLLECTION $VET -o:speed -out:"$out/grapplemap"
 	odin build tools/golden/measure $VET -o:speed -out:"$out/measure"
@@ -445,6 +480,7 @@ release) cmd_release ;;
 run) cmd_run "$@" ;;
 test) cmd_test ;;
 test-golden) cmd_test_golden "$@" ;;
+test-golden-inner) cmd_test_golden_inner "$@" ;;
 bench) cmd_bench ;;
 golden-measure) cmd_golden_measure "$@" ;;
 golden-measure-inner) cmd_golden_measure_inner "$@" ;;
@@ -454,7 +490,7 @@ worktree-remove) cmd_worktree_remove "$@" ;;
 space-id) cmd_space_id "$@" ;;
 oracle) cmd_oracle "$@" ;;
 *)
-	echo "usage: ./build.sh {setup|check|changelog-check [dir]|fmt|fmt-check|debug|release|run|test|test-golden|golden-measure [lines|quads] [16|raylib]|bench|ci|worktree <branch>|worktree-remove <branch>|space-id <branch>|oracle [--sample]|--full|--update-full-hashes|--test|--images}"
+	echo "usage: ./build.sh {setup|check|changelog-check [dir]|fmt|fmt-check|debug|release|run|test|test-golden [--update]|golden-measure [lines|quads] [16|raylib]|bench|ci|worktree <branch>|worktree-remove <branch>|space-id <branch>|oracle [--sample]|--full|--update-full-hashes|--test|--images}"
 	exit 2
 	;;
 esac
