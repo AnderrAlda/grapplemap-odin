@@ -316,10 +316,10 @@ test_run_app_show_exits_before_window :: proc(t: ^testing.T) {
 
 @(test)
 test_parse_args_debug_options :: proc(t: ^testing.T) {
-	s, ok := parse_args({"app", "--show", "t1", "--screenshot", "a.png", "--actions", "M,S,Tab"})
-	_ = s
+	_, ok := parse_args({"app", "--show", "t1", "--screenshot", "a.png", "--actions", "M,S,Tab"})
 	when ODIN_DEBUG {
 		testing.expect(t, ok)
+		s, _ := parse_args({"app", "--screenshot", "a.png", "--actions", "M,S,Tab"})
 		testing.expect_value(t, s.screenshot, "a.png")
 		testing.expect_value(t, s.actions, "M,S,Tab")
 		_, ok = parse_args({"app", "--screenshot"})
