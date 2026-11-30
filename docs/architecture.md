@@ -10,7 +10,7 @@ What exists or is decided today. Pieces that arrive later are marked with their 
 | `src` (`main`) | entry point: window, `App_State`, main loop, tracking allocator (`src/main.odin`) | placeholder today |
 | `src/core` | data model, `GrappleMap.txt` parser, graph, transforms, interpolation, playback. No raylib, no file system: parsers take `[]byte`/`string` (`src/core/CLAUDE.md`) | 2 |
 | `src/render` | draws `core` structures read-only, never mutates them (`src/render/CLAUDE.md`) | 3 |
-| `src/ui` | navigation, history, filters, camera presets; logic separated from drawing (`src/ui/CLAUDE.md`) | 3+ |
+| `src/ui` | viewer logic (`Viewer`: transitions, playback, arrive/back, mirror/swap), key bindings and camera controls as data; logic separated from drawing (`src/ui/CLAUDE.md`) | 3+ |
 | `src/editor` | editing of our own graph (own JSON format, [ADR 0005](adr/0005-json-format.md)), commands with undo/redo (`src/editor/CLAUDE.md`) | 6 |
 
 ```
@@ -40,6 +40,10 @@ GrappleMap.txt (bytes) ──► parser ──► graph (arena) ──► transf
 5. **Render** (phase 3): converts the positions of the current frame to `f32` when uploading them to raylib.
    The original's axes are used as-is, with no swap or flip ([ADR 0004](adr/0004-axes-and-units.md)); how the
    body is drawn is [ADR 0006](adr/0006-body-rendering.md).
+6. **Viewer** (phase 3): `main` (`src/viewer_app.odin`) owns the window and the frame loop; per frame it feeds the
+   key presses (`ui.poll_actions`) to `ui.viewer_apply`, the mouse and arrow keys to `ui.camera_apply`, then
+   `ui.viewer_update(dt)` returns the position to show, `render.camera_follow` smooths the camera and
+   `render.draw_scene` draws it. `ui` holds the logic (no drawing); `render` never knows the viewer.
 
 ## Memory strategy
 

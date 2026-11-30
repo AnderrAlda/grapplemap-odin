@@ -16,11 +16,11 @@ TRACK_LEAKS :: ODIN_DEBUG
 
 // Process exit codes, all distinct. 0 = success; 1/2 are left to the runtime and the shell.
 EXIT_MEMORY_ERROR :: 3 // the leak tracker found a leak or a bad free (debug builds only)
-EXIT_LOAD_ERROR :: 4 // `--load`: the file was read but is not a valid database
-EXIT_IO_ERROR :: 5 // `--load`: the file could not be read
-EXIT_USAGE_ERROR :: 6 // bad command line (e.g. `--load` without a file)
+EXIT_LOAD_ERROR :: 4 // the database was read but is not valid
+EXIT_IO_ERROR :: 5 // the database could not be read (`--load`, or the default one with `--show`/`--image`)
+EXIT_USAGE_ERROR :: 6 // bad command line (e.g. `--load` without a file, `--show` of an unknown entity)
 EXIT_RENDER_ERROR :: 7 // `--image`: no GL context, the renderer failed to start or the render failed
-USAGE :: "usage: grapplemap [--headless] [--frames N] [--load <file>]\n       grapplemap --image <entity> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>]"
+USAGE :: "usage: grapplemap [--headless] [--frames N] [--load <file>] [--show <entity>]\n       grapplemap --image <entity> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>]"
 BACKGROUND :: rl.Color{24, 26, 32, 255}
 
 // App_State holds all mutable application state; it is passed explicitly.
@@ -28,6 +28,7 @@ App_State :: struct {
 	headless:   bool,
 	max_frames: int,
 	load_path:  string, // `--load <file>`; "" = none
+	show:       string, // `--show <entity>`: the viewer starts there; "" = node 0
 	image:      Maybe(Image_Args), // `--image …` (image_cli.odin); nil = the window
 }
 
@@ -69,20 +70,46 @@ run_app :: proc(args: []string) -> int {
 	if img, has_image := state.image.?; has_image {
 		return run_image(&state, img)
 	}
-	if state.load_path == "" {
-		run(&state, nil)
-		return 0
+	return run_with_default_db(&state, DEFAULT_DB_PATH)
+}
+
+// run_with_default_db loads `--load` or else `default_db`, resolves `--show` (both before any window) and runs the
+// viewer. Without `--load` and with an unreadable default: `--show` is an I/O error, a plain run shows the
+// placeholder window.
+@(private)
+run_with_default_db :: proc(state: ^App_State, default_db: string) -> int {
+	path := state.load_path
+	if path == "" {
+		path = default_db
+		if !os.exists(path) {
+			if state.show != "" {
+				fmt.eprintfln("error: --show: cannot read %s (use --load <file>)", path)
+				return EXIT_IO_ERROR
+			}
+			return run_placeholder(state, NO_DATABASE_TEXT)
+		}
 	}
-	g, code := load_summary(state.load_path)
+	g, code := load_summary(path)
 	if code != 0 {
 		return code
 	}
 	defer core.graph_destroy(&g)
-	// `--headless --load` stops here, before any raylib call (`--headless` alone opens a hidden window).
-	if !state.headless {
-		run(&state, &g)
+	start := core.Named_Entity(core.Entity_Node{0})
+	if state.show != "" {
+		found: bool
+		if start, found = core.named_entity(&g, state.show); !found {
+			fmt.eprintfln("error: --show: no position or transition named %q", state.show)
+			return EXIT_USAGE_ERROR
+		}
 	}
-	return 0
+	// `--headless --load` stops here, before any raylib call (`--headless` alone opens a hidden window).
+	if state.headless && state.load_path != "" {
+		return 0
+	}
+	if len(g.nodes) == 0 {
+		return run_placeholder(state, NO_DATABASE_TEXT)
+	}
+	return run_viewer(state, &g, start)
 }
 
 // load_summary loads the database at `path` and prints its summary line to stdout; the caller frees the graph with
@@ -178,8 +205,8 @@ report_leaks :: proc(track: ^mem.Tracking_Allocator) -> bool {
 	return has_memory_problems(track)
 }
 
-// parse_args reads `--headless`, `--frames N`, `--load <file>` and the image options (parse_image_arg) from the
-// command line. `ok` is false for `--load` without a file, a malformed image option, an image option without
+// parse_args reads `--headless`, `--frames N`, `--load <file>`, `--show <entity>` and the image options (parse_image_arg) from the
+// command line. `ok` is false for `--load`/`--show` without a value, `--show` with `--image`, a malformed image option, an image option without
 // `--image`, and `--image` with `--headless`; `--frames` is lenient.
 @(private)
 parse_args :: proc(args: []string) -> (state: App_State, ok: bool) {
@@ -206,6 +233,12 @@ parse_args :: proc(args: []string) -> (state: App_State, ok: bool) {
 			}
 			i += 1
 			state.load_path = args[i]
+		case "--show":
+			if i + 1 >= len(args) {
+				return state, false
+			}
+			i += 1
+			state.show = args[i]
 		case "--frames":
 			if i + 1 < len(args) {
 				i += 1
@@ -219,69 +252,8 @@ parse_args :: proc(args: []string) -> (state: App_State, ok: bool) {
 		}
 		state.image = img
 	}
+	if state.image != nil && state.show != "" {
+		return state, false
+	}
 	return state, true
-}
-
-// run opens the window. With a graph it shows node 0 through the reference path (render/reference.odin) with the
-// interactive viewer's camera; without one, the placeholder screen (the viewer shell is #201).
-@(private)
-run :: proc(state: ^App_State, g: ^core.Graph) {
-	rl.SetConfigFlags({.MSAA_4X_HINT})
-	if state.headless {
-		rl.SetConfigFlags({.WINDOW_HIDDEN})
-	}
-	rl.InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_TITLE)
-	defer rl.CloseWindow()
-	rl.SetTargetFPS(TARGET_FPS)
-
-	scene: render.Reference_Renderer
-	show := g != nil && len(g.nodes) > 0
-	if show {
-		if err := render.reference_init(&scene); err != .None {
-			fmt.eprintfln("error: reference renderer: %v", err)
-			show = false
-		}
-	}
-	defer if show {
-		render.reference_destroy(&scene)
-	}
-	pos: core.Position
-	cam: render.Camera
-	if show {
-		pos = g.nodes[0].position
-		cam = render.viewer_camera(pos)
-	}
-
-	// `draw` turns off after a failed frame (placeholder from then on); `show` still decides the destroy above.
-	draw := show
-	frame := 0
-	for !rl.WindowShouldClose() {
-		rl.BeginDrawing()
-		if draw {
-			// A minimised window can report a zero height: keep the last frame instead of a NaN projection.
-			if w, h := rl.GetRenderWidth(), rl.GetRenderHeight(); w > 0 && h > 0 {
-				aspect := f64(w) / f64(h)
-				if err := render.draw_scene(
-					&scene,
-					pos,
-					cam,
-					aspect,
-					render.COLOR_BACKGROUND_WHITE,
-					.Quads,
-				); err != nil {
-					fmt.eprintfln("error: draw: %v", err)
-					draw = false
-				}
-			}
-		} else {
-			rl.ClearBackground(BACKGROUND)
-			rl.DrawText(fmt.ctprintf("%s", frames_label(frame)), 32, 32, 24, rl.RAYWHITE)
-		}
-		rl.EndDrawing()
-		free_all(context.temp_allocator)
-		frame += 1
-		if state.max_frames > 0 && frame >= state.max_frames {
-			break
-		}
-	}
 }
