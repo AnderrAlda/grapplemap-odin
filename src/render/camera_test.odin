@@ -356,3 +356,17 @@ test_to_raylib :: proc(t: ^testing.T) {
 expect_bits :: proc(t: ^testing.T, got, want: f64, loc := #caller_location) {
 	testing.expectf(t, bits(got) == bits(want), "got %h, want %h", got, want, loc = loc)
 }
+
+@(test)
+test_camera_follow :: proc(t: ^testing.T) {
+	c := camera_default(50)
+	c.offset = {1, 2, 3}
+	camera_follow(&c, {5, 5, 5}, 0)
+	testing.expect_value(t, c.offset, core.V3{1, 2, 3})
+	camera_follow(&c, {5, 5, 5}, 1.0 / 60)
+	testing.expect(t, c.offset.x > 1 && c.offset.x < 5, "moves towards the target")
+	for _ in 0 ..< 2000 {
+		camera_follow(&c, {5, 5, 5}, 1.0 / 60)
+	}
+	testing.expect(t, abs(c.offset.x - 5) < 1e-6, "converges")
+}

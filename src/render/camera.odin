@@ -149,3 +149,13 @@ to_raylib :: proc(m: M) -> rl.Matrix {
 	}
 	return r
 }
+
+// CAMERA_OFFSET_FACTOR is the original's per-frame `0.03` of `Camera::setOffset` (src/camera.hpp:38-50).
+CAMERA_OFFSET_FACTOR :: 0.03
+
+// camera_follow is `setOffset` made time-based (ADR 0007 d6): `offset = between(offset, target, 1 − (1 −
+// CAMERA_OFFSET_FACTOR)^(60·dt))`, `dt` clamped like the chaser's. `dt = 0` leaves the offset unchanged.
+camera_follow :: proc(c: ^Camera, target: core.V3, dt: f64) {
+	s := core.per_second_factor(CAMERA_OFFSET_FACTOR, dt)
+	c.offset = c.offset + (target - c.offset) * s
+}

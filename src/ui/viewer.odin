@@ -1,0 +1,220 @@
+package ui
+
+import "app:core"
+
+// The viewer's logic (docs/specs/phase-3-viewer.md, plan #201): no drawing, no raylib. A `Viewer` is only ever used
+// by pointer: `playing.path` borrows `path[:]`, so copying it while a step plays leaves a dangling slice.
+
+@(rodata)
+SPEEDS := []f64{0.25, 0.5, 1, 1.5, 2}
+DEFAULT_SPEED_INDEX :: 2
+
+Action :: enum u8 {
+	Next_Transition,
+	Prev_Transition,
+	Play_Selected,
+	Arrive,
+	Back,
+	Toggle_Play,
+	Speed_Down,
+	Speed_Up,
+	Toggle_Loop,
+	Toggle_Mirror,
+	Toggle_Swap,
+}
+
+Viewer :: struct {
+	node:         core.Reoriented_Node,
+	shown_before: core.Reoriented_Node,
+	options:      [dynamic]core.Step,
+	selected:     int,
+	path:         [1]core.Reoriented_Step,
+	playing:      Maybe(core.Timed_Playback), // nil = at rest on `node`
+	paused:       bool,
+	speed_index:  int,
+	loop:         bool,
+	mirror:       bool,
+	swap:         bool,
+	scrubbing:    bool,
+	chaser:       core.Position,
+	chaser_valid: bool,
+}
+
+// viewer_init (call `viewer_destroy` even if it fails) starts at `start`: a node (stored orientation) or a step (its own start end, then the step plays, so
+// `Esc` returns to that node and `N` arrives at the other end). `v` must be zeroed and stay where it is.
+viewer_init :: proc(v: ^Viewer, g: ^core.Graph, start: core.Named_Entity) -> core.Error {
+	v^ = {
+		speed_index = DEFAULT_SPEED_INDEX,
+		loop        = true,
+	}
+	switch e in start {
+	case core.Entity_Node:
+		if e.node < 0 || e.node >= len(g.nodes) {
+			return core.Graph_Error{kind = .Step_Not_Connected, line = 0, block = e.node}
+		}
+		v.node = {
+			node = e.node,
+		}
+		v.shown_before = v.node
+		rebuild_options(v, g) or_return
+	case core.Step:
+		if e.seq < 0 || e.seq >= len(g.edges) {
+			return core.Graph_Error{kind = .Step_Not_Connected, line = 0, block = e.seq}
+		}
+		edge := g.edges[e.seq]
+		v.node = edge.to if e.reverse else edge.from
+		rebuild_options(v, g) or_return
+		for s, i in v.options {
+			if s == e {
+				v.selected = i
+			}
+		}
+		play(v, g, e) or_return
+	case nil:
+		return core.Graph_Error{kind = .Empty_Path, line = 0, block = core.NO_BLOCK}
+	}
+	return nil
+}
+
+viewer_destroy :: proc(v: ^Viewer) {
+	delete(v.options)
+	v.options = nil
+}
+
+// rebuild_options: the node's outgoing steps, then every incoming one not already listed (removes the self-loop's
+// duplicate, adds the reverse of bidirectional edges: each played in its own direction).
+@(private = "file")
+rebuild_options :: proc(v: ^Viewer, g: ^core.Graph) -> core.Error {
+	clear(&v.options)
+	v.selected = 0
+	n := g.nodes[v.node.node]
+	for s in n.outgoing {
+		append(&v.options, s) or_return
+	}
+	for s in n.incoming {
+		listed := false
+		for o in v.options {
+			if o == s {
+				listed = true
+				break
+			}
+		}
+		if !listed {
+			append(&v.options, s) or_return
+		}
+	}
+	return nil
+}
+
+@(private = "file")
+play :: proc(v: ^Viewer, g: ^core.Graph, s: core.Step) -> core.Error {
+	r := core.connect(g, v.node, s) or_return
+	v.path[0] = r
+	p := core.timed_init(g, v.path[:], v.loop) or_return
+	v.playing = p
+	v.shown_before = v.node
+	v.chaser_valid = false
+	v.paused = false
+	v.scrubbing = false
+	return nil
+}
+
+viewer_apply :: proc(v: ^Viewer, g: ^core.Graph, a: Action) -> core.Error {
+	switch a {
+	case .Next_Transition:
+		if len(v.options) > 0 {
+			v.selected = (v.selected + 1) % len(v.options)
+		}
+	case .Prev_Transition:
+		if len(v.options) > 0 {
+			v.selected = (v.selected + len(v.options) - 1) % len(v.options)
+		}
+	case .Play_Selected:
+		if len(v.options) > 0 {
+			play(v, g, v.options[v.selected]) or_return
+		}
+	case .Arrive:
+		if _, ok := v.playing.?; ok {
+			v.node = core.step_exit(g, v.path[0])
+			v.playing = nil
+			v.chaser_valid = false
+			rebuild_options(v, g) or_return
+		}
+	case .Back:
+		v.node = v.shown_before
+		v.playing = nil
+		v.chaser_valid = false
+		rebuild_options(v, g) or_return
+	case .Toggle_Play:
+		if p, ok := &v.playing.?; ok {
+			if p.at_end && !p.loop {
+				core.timed_reset(p, g)
+				v.paused = false
+			} else {
+				v.paused = !v.paused
+			}
+		}
+	case .Speed_Down:
+		v.speed_index = max(v.speed_index - 1, 0)
+	case .Speed_Up:
+		v.speed_index = min(v.speed_index + 1, len(SPEEDS) - 1)
+	case .Toggle_Loop:
+		v.loop = !v.loop
+		if p, ok := &v.playing.?; ok {
+			p.loop = v.loop
+		}
+	case .Toggle_Mirror:
+		v.mirror = !v.mirror
+	case .Toggle_Swap:
+		v.swap = !v.swap
+	}
+	return nil
+}
+
+// viewer_scrub_begin pauses and lets the HUD drive the time with `viewer_scrub`.
+viewer_scrub_begin :: proc(v: ^Viewer) {
+	if _, ok := v.playing.?; ok {
+		v.scrubbing = true
+		v.paused = true
+	}
+}
+
+// viewer_scrub seeks to playing time `t` (seconds, pauses excluded).
+viewer_scrub :: proc(v: ^Viewer, g: ^core.Graph, t: f64) {
+	if p, ok := &v.playing.?; ok {
+		core.timed_seek(p, g, t)
+	}
+}
+
+viewer_scrub_end :: proc(v: ^Viewer) {
+	v.scrubbing = false
+}
+
+// viewer_update advances one frame and returns the position to show. The target is sampled before `timed_progress`
+// (ADR 0007); paused or scrubbing bypasses the chaser.
+viewer_update :: proc(v: ^Viewer, g: ^core.Graph, dt: f64) -> core.Position {
+	target: core.Position
+	frozen := v.paused || v.scrubbing
+	if p, ok := &v.playing.?; ok {
+		target = core.timed_at(p, g)
+		if !frozen {
+			core.timed_progress(p, g, dt * SPEEDS[v.speed_index])
+		}
+	} else {
+		target = core.reorient(v.node.reorientation, g.nodes[v.node.node].position)
+	}
+	if frozen || !v.chaser_valid {
+		v.chaser = target
+		v.chaser_valid = true
+	} else {
+		v.chaser = core.chase(v.chaser, target, dt)
+	}
+	pos := v.chaser
+	if v.mirror {
+		pos = core.mirror(pos)
+	}
+	if v.swap {
+		pos = core.swap_players(pos)
+	}
+	return pos
+}

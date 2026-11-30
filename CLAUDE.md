@@ -7,7 +7,8 @@ render moderno; UX simple; base para editar mi propio grafo. Nativo primero, was
 ## Comandos
 `./build.sh setup|check|fmt|fmt-check|debug|release|run|test|test-golden|golden-measure [lines|quads] [16|raylib]|bench|ci|worktree <rama>|worktree-remove <rama>|oracle [--sample]|--full|--update-full-hashes|--test|--images`
 Toolchain: Odin fijado en `.odin-version`; `odinfmt`/`ols` en `~/.local/bin`; `jq` requerido por los hooks.
-App: `grapplemap [--headless] [--frames N] [--load <file>]`; `--load` imprime el resumen del grafo (`--headless`: sin ventana).
+App: `grapplemap [--headless] [--frames N] [--load <file>] [--show <entidad>]`: visor interactivo de la BD (`--load` o, por defecto, `reference/GrappleMap/GrappleMap.txt`); `--show` arranca en esa posición/transición (nodo 0 si no se da); `--load` imprime el resumen del grafo (`--headless` con `--load`: sin ventana). Sin BD legible: ventana «no database» (exit 0), o exit 5 con `--show`; entidad desconocida: exit 6.
+Teclas del visor (`src/ui/input.odin`, `BINDINGS`): Tab/Shift+Tab elegir transición · Enter reproducir · N llegar al final · Esc volver · Espacio pausa · `[`/`]` velocidad · L bucle · M espejo · S intercambiar jugadores; cámara: arrastrar con el ratón, rueda, flechas, Inicio/Fin, R reinicia.
 `grapplemap --image <entidad> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>]` escribe la imagen (ventana oculta; BD por defecto `reference/GrappleMap/GrappleMap.txt`). Salidas: 3 fugas · 4 BD inválida · 5 E/S · 6 uso · 7 render.
 Tras clonar: `git submodule update --init` (lo hace `./build.sh setup`) para tener `reference/GrappleMap`.
 
