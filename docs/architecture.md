@@ -7,7 +7,7 @@ What exists or is decided today. Pieces that arrive later are marked with their 
 
 | Package | Role | Phase |
 |---|---|---|
-| `src` (`main`) | entry point: window, `App_State`, main loop, tracking allocator (`src/main.odin`) | placeholder today |
+| `src` (`main`) | entry point: `App_State`, args, tracking allocator (`src/main.odin`); window and viewer loop (`src/viewer_app.odin`) | viewer (phase 3) |
 | `src/core` | data model, `GrappleMap.txt` parser, graph, transforms, interpolation, playback. No raylib, no file system: parsers take `[]byte`/`string` (`src/core/CLAUDE.md`) | 2 |
 | `src/render` | draws `core` structures read-only, never mutates them (`src/render/CLAUDE.md`) | 3 |
 | `src/ui` | viewer logic (`Viewer`: transitions, playback, arrive/back, mirror/swap), key bindings and camera controls as data; logic separated from drawing (`src/ui/CLAUDE.md`) | 3+ |

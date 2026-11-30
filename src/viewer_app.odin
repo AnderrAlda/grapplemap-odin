@@ -9,6 +9,7 @@ import rl "vendor:raylib"
 // The window: the interactive viewer (`run_viewer`) or, with no database, a placeholder (`run_placeholder`).
 
 NO_DATABASE_TEXT :: "no database: use --load <file>"
+EMPTY_DATABASE_TEXT :: "database has no positions"
 
 // open_window opens the resizable, HiDPI, vsynced, 4× MSAA window. `Esc` is the viewer's `Back`, so raylib's exit key
 // is disabled: the window closes with its button.
@@ -25,6 +26,7 @@ open_window :: proc(state: ^App_State) -> bool {
 		fmt.eprintln("error: no GL context")
 		return false
 	}
+	rl.SetTargetFPS(TARGET_FPS) // VSYNC_HINT is only a hint (hidden windows, Xvfb)
 	rl.SetExitKey(.KEY_NULL)
 	return true
 }

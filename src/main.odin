@@ -19,7 +19,7 @@ EXIT_MEMORY_ERROR :: 3 // the leak tracker found a leak or a bad free (debug bui
 EXIT_LOAD_ERROR :: 4 // the database was read but is not valid
 EXIT_IO_ERROR :: 5 // the database could not be read (`--load`, or the default one with `--show`/`--image`)
 EXIT_USAGE_ERROR :: 6 // bad command line (e.g. `--load` without a file, `--show` of an unknown entity)
-EXIT_RENDER_ERROR :: 7 // `--image`: no GL context, the renderer failed to start or the render failed
+EXIT_RENDER_ERROR :: 7 // no GL context, the renderer failed to start or the render failed (`--image`, window)
 USAGE :: "usage: grapplemap [--headless] [--frames N] [--load <file>] [--show <entity>]\n       grapplemap --image <entity> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>]"
 BACKGROUND :: rl.Color{24, 26, 32, 255}
 
@@ -107,7 +107,7 @@ run_with_default_db :: proc(state: ^App_State, default_db: string) -> int {
 		return 0
 	}
 	if len(g.nodes) == 0 {
-		return run_placeholder(state, NO_DATABASE_TEXT)
+		return run_placeholder(state, EMPTY_DATABASE_TEXT)
 	}
 	return run_viewer(state, &g, start)
 }

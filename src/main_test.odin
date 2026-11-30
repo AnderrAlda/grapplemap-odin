@@ -307,7 +307,9 @@ test_run_app_show_exits_before_window :: proc(t: ^testing.T) {
 	state, _ = parse_args({"app", "--show", "p0", "--load", missing})
 	testing.expect_value(t, run_with_default_db(&state, fixture), EXIT_IO_ERROR)
 
-	// `--headless --load` with a valid `--show` stops before the window.
+	// `--headless --load` with a valid `--show` (a position, then a transition) stops before the window.
+	state, _ = parse_args({"app", "--headless", "--show", "p1", "--load", fixture})
+	testing.expect_value(t, run_with_default_db(&state, missing), 0)
 	state, _ = parse_args({"app", "--headless", "--show", "T", "--load", fixture})
 	testing.expect_value(t, run_with_default_db(&state, missing), 0)
 }
