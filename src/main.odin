@@ -2,6 +2,7 @@ package main
 
 import "app:core"
 import "app:render"
+import "app:ui"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -30,6 +31,8 @@ App_State :: struct {
 	load_path:  string, // `--load <file>`; "" = none
 	show:       string, // `--show <entity>`: the viewer starts there; "" = node 0
 	image:      Maybe(Image_Args), // `--image …` (image_cli.odin); nil = the window
+	screenshot: string, // `--screenshot <file>` (debug builds): the viewer saves its last frame there; "" = no
+	actions:    string, // `--actions A,B,…` (debug builds): ui.ACTION_NAMES applied on frame 1; "" = none
 }
 
 // frames_label returns the text shown on the placeholder screen.
@@ -205,8 +208,8 @@ report_leaks :: proc(track: ^mem.Tracking_Allocator) -> bool {
 	return has_memory_problems(track)
 }
 
-// parse_args reads `--headless`, `--frames N`, `--load <file>`, `--show <entity>` and the image options (parse_image_arg) from the
-// command line. `ok` is false for `--load`/`--show` without a value, `--show` with `--image`, a malformed image option, an image option without
+// parse_args reads `--headless`, `--frames N`, `--load <file>`, `--show <entity>`, the debug-only `--screenshot <file>`/`--actions <names>` and the image options (parse_image_arg) from the
+// command line. `ok` is false for `--load`/`--show` without a value, `--show` with `--image`, `--screenshot`/`--actions` in a release build or with a bad value, a malformed image option, an image option without
 // `--image`, and `--image` with `--headless`; `--frames` is lenient.
 @(private)
 parse_args :: proc(args: []string) -> (state: App_State, ok: bool) {
@@ -239,6 +242,21 @@ parse_args :: proc(args: []string) -> (state: App_State, ok: bool) {
 			}
 			i += 1
 			state.show = args[i]
+		case "--screenshot", "--actions":
+			// Debug-only (docs/screenshots, `./build.sh smoke`): a release build rejects them.
+			if !ODIN_DEBUG || i + 1 >= len(args) {
+				return state, false
+			}
+			i += 1
+			if args[i - 1] == "--screenshot" {
+				state.screenshot = args[i]
+			} else {
+				_, valid := ui.actions_from_names(args[i], context.temp_allocator)
+				if !valid {
+					return state, false
+				}
+				state.actions = args[i]
+			}
 		case "--frames":
 			if i + 1 < len(args) {
 				i += 1

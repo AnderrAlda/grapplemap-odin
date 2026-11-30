@@ -313,3 +313,22 @@ test_run_app_show_exits_before_window :: proc(t: ^testing.T) {
 	state, _ = parse_args({"app", "--headless", "--show", "T", "--load", fixture})
 	testing.expect_value(t, run_with_default_db(&state, missing), 0)
 }
+
+@(test)
+test_parse_args_debug_options :: proc(t: ^testing.T) {
+	s, ok := parse_args({"app", "--show", "t1", "--screenshot", "a.png", "--actions", "M,S,Tab"})
+	_ = s
+	when ODIN_DEBUG {
+		testing.expect(t, ok)
+		testing.expect_value(t, s.screenshot, "a.png")
+		testing.expect_value(t, s.actions, "M,S,Tab")
+		_, ok = parse_args({"app", "--screenshot"})
+		testing.expect(t, !ok, "--screenshot without a file is a usage error")
+		_, ok = parse_args({"app", "--actions"})
+		testing.expect(t, !ok, "--actions without a value is a usage error")
+		_, ok = parse_args({"app", "--actions", "M,Bogus"})
+		testing.expect(t, !ok, "--actions with an unknown name is a usage error")
+	} else {
+		testing.expect(t, !ok, "release builds reject the debug-only options")
+	}
+}

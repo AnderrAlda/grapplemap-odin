@@ -50,7 +50,23 @@ run_placeholder :: proc(state: ^App_State, text: string) -> int {
 			break
 		}
 	}
+	if state.screenshot != "" && !save_screenshot(state.screenshot) {
+		return EXIT_IO_ERROR
+	}
 	return 0
+}
+
+// save_screenshot writes the window's last drawn frame to `path` (`--screenshot`, debug builds; the docs' PNGs).
+// The server's Xvfb has no screenshot tool, so the app captures itself.
+@(private = "file")
+save_screenshot :: proc(path: string) -> bool {
+	img := rl.LoadImageFromScreen()
+	defer rl.UnloadImage(img)
+	if !rl.ExportImage(img, fmt.ctprintf("%s", path)) {
+		fmt.eprintfln("error: cannot write %s", path)
+		return false
+	}
+	return true
 }
 
 // run_viewer opens the window and runs the viewer on `g` starting at `start`. Per frame: actions → `viewer_apply`,
@@ -86,12 +102,19 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 	actions: [dynamic]ui.Action
 	defer delete(actions)
 
+	// `--actions` (debug builds): replayed on frame 1 through `viewer_apply`, the path the keys take.
+	scripted, _ := ui.actions_from_names(state.actions)
+	defer delete(scripted)
+
 	frame := 0
 	for !rl.WindowShouldClose() {
 		dt := f64(rl.GetFrameTime())
 
 		clear(&actions)
 		ui.poll_actions(&actions)
+		if frame == 0 {
+			append(&actions, ..scripted)
+		}
 		for a in actions {
 			if err := ui.viewer_apply(&v, g, a); err != nil {
 				fmt.eprintln(format_load_error(err, context.temp_allocator))
