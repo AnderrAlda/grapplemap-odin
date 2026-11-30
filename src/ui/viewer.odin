@@ -55,6 +55,7 @@ viewer_init :: proc(v: ^Viewer, g: ^core.Graph, start: core.Named_Entity) -> cor
 		v.node = {
 			node = e.node,
 		}
+		v.shown_before = v.node
 		rebuild_options(v, g) or_return
 	case core.Step:
 		if e.seq < 0 || e.seq >= len(g.edges) {

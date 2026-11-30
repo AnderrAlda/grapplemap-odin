@@ -45,10 +45,10 @@ test_graph :: proc() -> core.Graph {
 		[]core.Edge{edge(0, 1, false, 0, 1), edge(1, 0, true, 1, 0), edge(0, 0, false, 0, 0)},
 		context.temp_allocator,
 	)
-	// A: e0 out, e1 in, e2 loop (both). B: e0 in, e1 out; bidirectional reverses.
+	// Reverse steps only for the bidirectional e1 (as `compute_in_out`).
 	g.nodes[0].outgoing = steps({0, false}, {1, true}, {2, false})
-	g.nodes[0].incoming = steps({1, false}, {2, false}, {0, true})
-	g.nodes[1].outgoing = steps({1, false}, {0, true})
+	g.nodes[0].incoming = steps({1, false}, {2, false})
+	g.nodes[1].outgoing = steps({1, false})
 	g.nodes[1].incoming = steps({0, false}, {1, true})
 	return g
 }
@@ -64,12 +64,20 @@ test_options :: proc(t: ^testing.T) {
 	v: Viewer
 	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
 	defer viewer_destroy(&v)
-	want := []core.Step{{0, false}, {1, true}, {2, false}, {1, false}, {0, true}}
+	want := []core.Step{{0, false}, {1, true}, {2, false}, {1, false}}
 	testing.expect(t, slice.equal(v.options[:], want), "outgoing, then deduped incoming")
 	viewer_apply(&v, &g, .Prev_Transition)
-	testing.expect_value(t, v.selected, 4)
+	testing.expect_value(t, v.selected, 3)
 	viewer_apply(&v, &g, .Next_Transition)
 	testing.expect_value(t, v.selected, 0)
+
+	// B: both directions of the bidirectional edge, the plain incoming step.
+	b: Viewer
+	testing.expect(t, viewer_init(&b, &g, core.Entity_Node{1}) == nil)
+	defer viewer_destroy(&b)
+	testing.expect(t, slice.equal(b.options[:], []core.Step{{1, false}, {0, false}, {1, true}}))
+	viewer_apply(&b, &g, .Back)
+	testing.expect_value(t, b.node.node, 1) // Esc before any Enter does nothing
 
 	w: Viewer
 	testing.expect(t, viewer_init(&w, &g, core.Entity_Node{2}) == nil)
