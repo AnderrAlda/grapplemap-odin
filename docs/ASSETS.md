@@ -3,7 +3,7 @@ No se añade ningún asset (texturas, fuentes, HDRIs) sin registrar aquí su ori
 
 | Asset | Origen (URL) | Licencia | Fecha |
 |---|---|---|---|
-| (ninguno todavía) | | | |
+| `assets/fonts/Inter-Regular.ttf` (Inter Regular, `extras/ttf/` de `Inter-4.1.zip`, SHA-256 del TTF `40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82`, del zip `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`) y `assets/fonts/LICENSE.txt` | [rsms/inter v4.1](https://github.com/rsms/inter/releases/tag/v4.1) | SIL OFL 1.1 (texto en `assets/fonts/LICENSE.txt`); incrustada con `#load` en `src/ui/font.odin`; cubre ASCII, `¼ ¾ ‘ ’ …` | 2026-11-30 |
 
 Datos: la base de posiciones de [GrappleMap](https://github.com/Eelis/GrappleMap) es de dominio público.
 
