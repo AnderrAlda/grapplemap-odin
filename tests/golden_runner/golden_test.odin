@@ -144,7 +144,7 @@ check_case :: proc(
 // write_actual leaves `_actual/<name>.png` and, with a `mask`, `_actual/<name>-diff.png` for the CI artifact.
 @(private = "file")
 write_actual :: proc(name: string, ours: []u8, mask: []bool) {
-	if err := os.make_directory_all(ACTUAL_DIR); err != nil {
+	if err := os.make_directory_all(ACTUAL_DIR); err != nil && !os.is_directory(ACTUAL_DIR) {
 		fmt.eprintfln("golden: cannot create %s: %v", ACTUAL_DIR, err)
 		return
 	}

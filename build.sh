@@ -145,6 +145,8 @@ ORACLE_IMAGES="tests/fixtures/oracle/images"
 # golden_image: builds the pinned image (cached unless tools/golden/Dockerfile changed).
 golden_image() {
 	command -v docker >/dev/null || { echo "error: docker not found; the golden targets need Docker" >&2; return 1; }
+	# GOLDEN_IMAGE_PREBUILT: CI built (and cached) the image with buildx and loaded it; a plain `docker build` would not hit that cache.
+	[ -n "${GOLDEN_IMAGE_PREBUILT:-}" ] && docker image inspect "$GOLDEN_IMAGE" >/dev/null 2>&1 && return 0
 	docker build -q --platform linux/amd64 -t "$GOLDEN_IMAGE" -f tools/golden/Dockerfile tools/golden >/dev/null
 }
 
