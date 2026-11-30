@@ -40,7 +40,7 @@ Viewer :: struct {
 	chaser_valid: bool,
 }
 
-// viewer_init starts at `start`: a node (stored orientation) or a step (its own start end, then the step plays, so
+// viewer_init (call `viewer_destroy` even if it fails) starts at `start`: a node (stored orientation) or a step (its own start end, then the step plays, so
 // `Esc` returns to that node and `N` arrives at the other end). `v` must be zeroed and stay where it is.
 viewer_init :: proc(v: ^Viewer, g: ^core.Graph, start: core.Named_Entity) -> core.Error {
 	v^ = {

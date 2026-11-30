@@ -4,7 +4,7 @@
 - Cualquier cambio visual: capturas en el PR; golden images solo con `./build.sh test-golden --update` y OK explícito.
 - Mantén el código portable a wasm (GLSL 330 → verificar variante ES al llegar a la fase 7).
 
-## Ficheros
+## Ficheros `camera_follow` + `CAMERA_OFFSET_FACTOR` (0.03): `setOffset` por tiempo (ADR 0007 d6), `dt = 0` no mueve.
 - `camera.odin`: cámara del original en `f64` (`M` column-major `m[4·c + r]`, `mat_mul`/`xrot`/`yrot`/`translate`/`perspective` con el orden de operaciones de `math.hpp`; trig con `core.cr_sin`/`cr_cos`, nunca `core:math`). `model_view` = `T(0,0,−z)·X·Y·T(−offset)` asociando a la izquierda. `to_raylib` pasa a `rl.Matrix` con una conversión a `f32` por elemento (`m[r, c] = f32(m[4·c + r])`).
 - `constants.odin`: constantes de la malla del original con su línea de origen (`ICO_X_F32`/`ICO_Z_F32` y las tablas del icosaedro en `f32`, ensanchadas a `f64` solo en tiempo de ejecución; `PILLAR_FACES`, subdivisiones, `FINE_JOINTS`, `FAT_TRIANGLES`, `OVERRIDE_RADIUS_DELTA`). Colores, radios y extremidades vienen de `core` (no se redefinen). `test_constants_match_oracle` las compara con el bloque `draw` de `tests/fixtures/oracle/body.json`.
 - `constants.odin` (cont.): luces de `setupLights` (`LIGHT_DIRS`, `LIGHT_DIFFUSE`, `LIGHT_AMBIENT`, `GLOBAL_AMBIENT` → `LIGHT_AMBIENT_TOTAL` 0.26), rejilla (`GRID_*`, `COLOR_BACKGROUND_WHITE`) y cámara del visor (`VIEWER_FOV` 50, `VIEWER_ZOOM` 1.2 → distancia 2.9).

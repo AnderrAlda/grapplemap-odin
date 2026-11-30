@@ -43,3 +43,25 @@ poll_actions :: proc(out: ^[dynamic]Action) {
 		}
 	}
 }
+
+// CAMERA_KEYS maps held keys to `Camera_Key` (arrows, Home/End); `CAMERA_RESET_KEY` is `camera_reset`'s.
+@(rodata)
+CAMERA_KEYS := [Camera_Key]rl.KeyboardKey {
+	.Left  = .LEFT,
+	.Right = .RIGHT,
+	.Up    = .UP,
+	.Down  = .DOWN,
+	.Home  = .HOME,
+	.End   = .END,
+}
+CAMERA_RESET_KEY :: rl.KeyboardKey.R
+
+// poll_camera_keys is the held-key part of `Camera_Input` (raylib; not unit-tested). Drag and wheel are the shell's.
+poll_camera_keys :: proc() -> (keys: bit_set[Camera_Key], reset: bool) {
+	for k in Camera_Key {
+		if rl.IsKeyDown(CAMERA_KEYS[k]) {
+			keys += {k}
+		}
+	}
+	return keys, rl.IsKeyPressed(CAMERA_RESET_KEY)
+}

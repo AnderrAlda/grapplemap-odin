@@ -177,3 +177,47 @@ test_paused_scrub_mirror_swap :: proc(t: ^testing.T) {
 	both := viewer_update(&v, &g, 0.5)
 	testing.expect(t, bits(both) == bits(core.swap_players(core.mirror(plain))))
 }
+
+@(test)
+test_sampling_order_and_chaser :: proc(t: ^testing.T) {
+	g := test_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	viewer_apply(&v, &g, .Play_Selected)
+	p, _ := v.playing.?
+	start := core.timed_at(&p, &g)
+	first := viewer_update(&v, &g, 5)
+	testing.expect(
+		t,
+		bits(first) == bits(start),
+		"first frame: target sampled before progress, chaser snapped",
+	)
+	p, _ = v.playing.?
+	target := core.timed_at(&p, &g)
+	second := viewer_update(&v, &g, 1.0 / 60)
+	testing.expect(
+		t,
+		bits(second) == bits(core.chase(first, target, 1.0 / 60)),
+		"later frames chase",
+	)
+}
+
+@(test)
+test_loop_resets_and_elapsed_uses_speed :: proc(t: ^testing.T) {
+	g := test_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	viewer_apply(&v, &g, .Speed_Up) // 1.5x
+	viewer_apply(&v, &g, .Play_Selected)
+	viewer_update(&v, &g, 0.1)
+	p, _ := v.playing.?
+	want := 0.1 * 1.5
+	testing.expect(t, abs(core.timed_elapsed(&p, &g) - want) < 1e-12, "progress gets dt * speed")
+	for _ in 0 ..< 2 {
+		viewer_update(&v, &g, 10)
+	}
+	p, _ = v.playing.?
+	testing.expect(t, v.loop && !p.at_end, "looping restarts after the end")
+}
