@@ -74,6 +74,13 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 	}
 	defer render.reference_destroy(&scene)
 
+	codepoints := ui.font_codepoints(g)
+	defer delete(codepoints)
+	font := ui.font_load(codepoints, rl.GetWindowScaleDPI().y)
+	defer ui.font_unload(font)
+	hud: ui.Hud
+	ui.hud_init(&hud)
+
 	shown := ui.viewer_update(&v, g, 0)
 	cam := render.viewer_camera(shown)
 	actions: [dynamic]ui.Action
@@ -91,13 +98,32 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			}
 		}
 
+		mp := rl.GetMousePosition()
+		mouse := ui.Mouse_State {
+			pos      = {mp.x, mp.y},
+			down     = rl.IsMouseButtonDown(.LEFT),
+			pressed  = rl.IsMouseButtonPressed(.LEFT),
+			released = rl.IsMouseButtonReleased(.LEFT),
+		}
+		layout := ui.hud_layout(
+			f32(rl.GetScreenWidth()),
+			f32(rl.GetScreenHeight()),
+			len(v.options),
+			v.selected,
+		)
+		if err := ui.hud_update(&hud, &v, g, layout, mouse, rl.GetTime()); err != nil {
+			fmt.eprintln(format_load_error(err, context.temp_allocator))
+		}
+
 		input: ui.Camera_Input
 		input.keys, input.reset = ui.poll_camera_keys()
-		if rl.IsMouseButtonDown(.LEFT) {
-			d := rl.GetMouseDelta()
-			input.drag = {f64(d.x), f64(d.y)}
+		if !ui.hud_captures_mouse(&hud, layout, mouse.pos) {
+			if mouse.down {
+				d := rl.GetMouseDelta()
+				input.drag = {f64(d.x), f64(d.y)}
+			}
+			input.wheel = f64(rl.GetMouseWheelMove())
 		}
-		input.wheel = f64(rl.GetMouseWheelMove())
 		ui.camera_apply(&cam, input, dt)
 
 		shown = ui.viewer_update(&v, g, dt)
@@ -120,6 +146,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 				return EXIT_RENDER_ERROR
 			}
 		}
+		ui.hud_draw(font, &v, g, layout, mouse)
 		rl.EndDrawing()
 		free_all(context.temp_allocator)
 		frame += 1
