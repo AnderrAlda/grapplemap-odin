@@ -73,8 +73,6 @@ jobs:
       - run: ./build.sh ${{ matrix.target }}
       - name: Smoke test (viewer on the real database)
         if: matrix.target == 'debug' && matrix.os == 'ubuntu-latest'
-        env:
-          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp
         run: ./build.sh smoke
 
   bench:

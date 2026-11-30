@@ -63,3 +63,9 @@ lines), `docs/screenshots/phase-3/*.png`, `changelog.d/`.
 `./build.sh ci` and `./build.sh smoke` green locally; CI green on the HEAD (smoke step visible in the `build`
 ubuntu-debug log, exit 0, 600 frames); 5 screenshots committed and shown in the PR; docs current; `code-reviewer`
 without blockers; epic #5 boxes ticked with links; changelog fragment.
+
+## Desviación (aprobada por Ander en la ejecución)
+El smoke **no** usa `build/grapplemap-debug` (con `-sanitize:address`): cargar la BD real tarda allí 2 min 19 s (11 s en debug sin ASan,
+2,7 s en release; issue #229). `./build.sh smoke` compila `build/grapplemap-smoke` (`-debug`, sin ASan): los leaks y bad frees los
+detecta el tracking allocator (exit 3); LSan queda fuera del smoke (y con ello el informe nuevo dentro de Mesa, `rlDrawVertexArray`,
+que no coincide con `tests/lsan.supp`; sin supresiones nuevas). ASan sigue en `./build.sh test`. El job de CI ya no define `LSAN_OPTIONS`.

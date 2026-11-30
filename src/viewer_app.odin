@@ -50,9 +50,6 @@ run_placeholder :: proc(state: ^App_State, text: string) -> int {
 			break
 		}
 	}
-	if state.screenshot != "" && !save_screenshot(state.screenshot) {
-		return EXIT_IO_ERROR
-	}
 	return 0
 }
 
@@ -176,6 +173,9 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		if state.max_frames > 0 && frame >= state.max_frames {
 			break
 		}
+	}
+	if state.screenshot != "" && !save_screenshot(state.screenshot) {
+		return EXIT_IO_ERROR
 	}
 	return 0
 }
