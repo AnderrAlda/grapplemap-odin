@@ -17,8 +17,8 @@ FILL_DIR_VIEW :: core.V3{0.6, 0.3, 0.75}
 RIM_DIR_VIEW :: core.V3{0.4, 0.6, -0.8}
 
 // KEY_AZIMUTH_OFFSET is the key light's horizontal angle (radians) from the direction toward the viewer, to the
-// viewer's left (the camera at yaw 0 looks along −z, so the key at offset 0 would sit right behind the viewer). SHADOW_ELEVATION is the key's fixed
-// angle (radians) above the horizon; the key is also the shadow direction.
+// viewer's left (the camera at yaw 0 looks along −z, so the key at offset 0 would sit right behind the viewer).
+// SHADOW_ELEVATION is the key's fixed angle (radians) above the horizon; the key is also the shadow direction.
 KEY_AZIMUTH_OFFSET :: core.PI / 6 // 30°
 SHADOW_ELEVATION :: core.PI * 55 / 180 // 55°
 

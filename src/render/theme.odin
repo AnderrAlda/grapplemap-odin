@@ -3,7 +3,8 @@ package render
 import "app:core"
 
 // Theme is a colour and light preset of the modern renderer (phase 4 spec, `theme.odin`). Colours are RGB in [0, 1],
-// display values like the original's `core.PLAYER_COLORS` (whether #235 shades in linear space is ADR 0008's call); `key`, `fill`, `rim` and `ambient` are light strengths that scale the rig's terms (`light_rig.odin`).
+// display values like the original's `core.PLAYER_COLORS` (whether #235 shades in linear space is ADR 0008's call);
+// `key`, `fill`, `rim` and `ambient` are light strengths that scale the rig's terms (`light_rig.odin`).
 Theme :: struct {
 	name:              string,
 	background_top:    core.V3,

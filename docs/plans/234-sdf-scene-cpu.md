@@ -23,8 +23,9 @@ tests): **PR 1** = `theme.odin` + `light_rig.odin`; **PR 2** = `sdf.odin`, branc
      `core.cr_sin`/`cr_cos`, never `core:math`, as `camera.odin`).
    - Fill and rim: fixed view-space directions (`FILL_DIR_VIEW`, `RIM_DIR_VIEW`, named, normalised) rotated by the
      full view.
-   - Key: azimuth `yaw + KEY_AZIMUTH_OFFSET`, elevation `SHADOW_ELEVATION`; independent of pitch and zoom.
-     `light_rig_shadow_dir` = key (one source, no duplicate formula).
+   - Key: azimuth `yaw + KEY_AZIMUTH_OFFSET` (to the viewer's left; fill on the right), elevation
+     `SHADOW_ELEVATION`; independent of pitch and zoom. `light_rig_shadow_dir` = key (one source, no duplicate
+     formula).
 3. Tests (`theme_test.odin`, `light_rig_test.odin`), `src/render/CLAUDE.md` bullets, `changelog.d/234-sdf-scene-cpu.md`.
 
 ### PR 2: SDF scene
