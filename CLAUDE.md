@@ -5,9 +5,9 @@ Visor/editor moderno de grafos de posiciones de grappling (reimplementación en 
 render moderno; UX simple; base para editar mi propio grafo. Nativo primero, wasm después.
 
 ## Comandos
-`./build.sh setup|check|fmt|fmt-check|debug|release|run|test|test-golden|golden-measure [lines|quads] [16|raylib]|bench|ci|worktree <rama>|worktree-remove <rama>|oracle [--sample]|--full|--update-full-hashes|--test|--images`
+`./build.sh setup|check|fmt|fmt-check|debug|release|run|test|test-golden|golden-measure [lines|quads] [16|raylib]|bench|smoke|ci|worktree <rama>|worktree-remove <rama>|oracle [--sample]|--full|--update-full-hashes|--test|--images`
 Toolchain: Odin fijado en `.odin-version`; `odinfmt`/`ols` en `~/.local/bin`; `jq` requerido por los hooks.
-App: `grapplemap [--headless] [--frames N] [--load <file>] [--show <entidad>]`: visor interactivo de la BD (`--load` o, por defecto, `reference/GrappleMap/GrappleMap.txt`); `--show` arranca en esa posición/transición (nodo 0 si no se da); `--load` imprime el resumen del grafo (`--headless` con `--load`: sin ventana). Sin BD legible: ventana «no database» (exit 0), o exit 5 con `--show`; entidad desconocida: exit 6.
+App: `grapplemap [--headless] [--frames N] [--load <file>] [--show <entidad>]` (solo en debug: `--actions M,S,Tab` y `--screenshot <png>`, para `docs/screenshots/`): visor interactivo de la BD (`--load` o, por defecto, `reference/GrappleMap/GrappleMap.txt`); `--show` arranca en esa posición/transición (nodo 0 si no se da); `--load` imprime el resumen del grafo (`--headless` con `--load`: sin ventana). Sin BD legible: ventana «no database» (exit 0), o exit 5 con `--show`; entidad desconocida: exit 6.
 Teclas del visor (`src/ui/input.odin`, `BINDINGS`): Tab/Shift+Tab elegir transición · Enter reproducir · N llegar al final · Esc volver · Espacio pausa · `[`/`]` velocidad · L bucle · M espejo · S intercambiar jugadores; cámara: arrastrar con el ratón, rueda, flechas, Inicio/Fin, R reinicia.
 `grapplemap --image <entidad> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>]` escribe la imagen (ventana oculta; BD por defecto `reference/GrappleMap/GrappleMap.txt`). Salidas: 3 fugas · 4 BD inválida · 5 E/S · 6 uso · 7 render.
 Tras clonar: `git submodule update --init` (lo hace `./build.sh setup`) para tener `reference/GrappleMap`.
@@ -16,6 +16,7 @@ Tras clonar: `git submodule update --init` (lo hace `./build.sh setup`) para ten
 - `src/core` datos, parser, grafo, interpolación (sin deps de render/ui) · `src/render` · `src/ui` · `src/editor`
 - `assets/` fuentes y shaders de terceros (registro en `docs/ASSETS.md`) · `reference/GrappleMap` original, SOLO LECTURA · `tests/golden` imágenes de referencia · `tests/fixtures`
 - `bench/` paquete `bench`: tiempo de carga de la BD completa (`./build.sh bench`; necesita el submódulo)
+- `./build.sh smoke`: el visor en debug sobre la BD real bajo Xvfb (`--show t337/p96`, defecto); lo ejecuta el job `build` de CI (ubuntu, debug); no forma parte de `ci` (necesita X y el submódulo)
 - `tests/golden_runner` paquete `golden_runner`: el test de imágenes golden (`./build.sh test-golden [--update]`, en la imagen de `tools/golden`; compara píxeles decodificados con `tests/golden/*.png`; `--update` solo con mi OK) · `set.odin` es la lista de casos
 - `tests/fidelity` paquete `fidelity`: `core` contra el oráculo (muestra; `GM_ORACLE_DIR=<dump completo>` para el completo); necesita el submódulo
 - `tools/oracle` Dockerfile que compila el original (oráculo, amd64) · `sample.tsv` (muestra) · `images.tsv` (imágenes) · ver su README

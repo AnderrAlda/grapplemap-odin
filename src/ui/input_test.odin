@@ -31,3 +31,24 @@ test_action_for :: proc(t: ^testing.T) {
 		testing.expect(t, ok && a == b.action)
 	}
 }
+
+@(test)
+test_actions_from_names :: proc(t: ^testing.T) {
+	a, ok := actions_from_names("M,S,Tab", context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, len(a), 3)
+	if len(a) == 3 {
+		testing.expect_value(t, a[0], Action.Toggle_Mirror)
+		testing.expect_value(t, a[1], Action.Toggle_Swap)
+		testing.expect_value(t, a[2], Action.Next_Transition)
+	}
+	a, ok = actions_from_names("", context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, len(a), 0)
+	_, ok = actions_from_names("M,Bogus", context.temp_allocator)
+	testing.expect(t, !ok, "an unknown name is rejected")
+	for name, act in ACTION_NAMES {
+		a, ok = actions_from_names(name, context.temp_allocator)
+		testing.expectf(t, ok && len(a) == 1 && a[0] == act, "name %q round-trips", name)
+	}
+}

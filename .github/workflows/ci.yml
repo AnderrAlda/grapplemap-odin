@@ -66,14 +66,14 @@ jobs:
         target: [debug, release]
     runs-on: ${{ matrix.os }}
     steps:
+      # The submodule (the real database) is only needed by the smoke step; a shallow clone per matrix entry.
       - uses: actions/checkout@v7.0.1
+        with: { submodules: true }
       - uses: ./.github/actions/setup
       - run: ./build.sh ${{ matrix.target }}
-      - name: Smoke test (headless)
+      - name: Smoke test (viewer on the real database)
         if: matrix.target == 'debug' && matrix.os == 'ubuntu-latest'
-        env:
-          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp
-        run: xvfb-run -a ./build/grapplemap-debug --headless --frames 30
+        run: ./build.sh smoke
 
   bench:
     runs-on: ubuntu-latest

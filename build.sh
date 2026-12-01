@@ -228,6 +228,24 @@ cmd_bench() {
 	odin run bench $COLLECTION $VET -o:speed -out:"$OUT/bench"
 }
 
+# smoke: debug build without ASan (build/grapplemap-smoke: loading the real database takes ~11 s there, 2+ min with ASan; the
+# tracking allocator still finds leaks and bad frees, ASan stays in `test`), then the viewer on the real database for a few seconds: a transition that plays and loops, a
+# position at rest, the default database path. Each run must exit 0 (3 = leak or bad free).
+# Runs under xvfb-run when DISPLAY is unset. Not part of `ci` (needs X and the reference/GrappleMap submodule); the
+# CI `build` job (ubuntu, debug) runs it.
+cmd_smoke() {
+	[ -f reference/GrappleMap/GrappleMap.txt ] || { echo "error: reference/GrappleMap not initialised (git submodule update --init)" >&2; return 1; }
+	mkdir -p "$OUT"
+	odin build src $COLLECTION $VET -debug -out:"$OUT/grapplemap-smoke"
+	local run=() args
+	[ -n "${DISPLAY:-}" ] || run=(xvfb-run -a)
+	for args in "--show t337 --frames 600" "--show p96 --frames 120" "--frames 60"; do
+		echo "smoke: grapplemap-smoke $args"
+		# shellcheck disable=SC2086
+		${run[@]+"${run[@]}"} "$OUT/grapplemap-smoke" $args
+	done
+}
+
 cmd_ci() {
 	cmd_fmt_check
 	cmd_check
@@ -484,6 +502,7 @@ test) cmd_test ;;
 test-golden) cmd_test_golden "$@" ;;
 test-golden-inner) cmd_test_golden_inner "$@" ;;
 bench) cmd_bench ;;
+smoke) cmd_smoke ;;
 golden-measure) cmd_golden_measure "$@" ;;
 golden-measure-inner) cmd_golden_measure_inner "$@" ;;
 ci) cmd_ci ;;

@@ -43,7 +43,9 @@ GrappleMap.txt (bytes) ──► parser ──► graph (arena) ──► transf
 6. **Viewer** (phase 3): `main` (`src/viewer_app.odin`) owns the window and the frame loop; per frame it feeds the
    key presses (`ui.poll_actions`) to `ui.viewer_apply`, the mouse and arrow keys to `ui.camera_apply`, then the HUD's mouse
    (`ui.hud_update`, same `viewer_apply`/`viewer_scrub*` path), then `ui.viewer_update(dt)` returns the position to show, `render.camera_follow` smooths the camera and
-   `render.draw_scene` draws it. `ui` holds the logic (no drawing); `render` never knows the viewer.
+   `render.draw_scene` draws it, and `ui.hud_draw` draws the HUD on top. `ui` holds the logic (no drawing); `render` never knows the viewer.
+   Debug builds only: `--actions M,S,Tab` replays `ui.ACTION_NAMES` on frame 1 through `viewer_apply`, and
+   `--screenshot <file>` saves the last frame (`rl.LoadImageFromScreen`); both produce `docs/screenshots/` and are rejected in release builds.
 
 ## Memory strategy
 
@@ -65,6 +67,7 @@ GrappleMap.txt (bytes) ──► parser ──► graph (arena) ──► transf
 | Fidelity (full DB) | the same package with `GM_ORACLE_DIR=<dir>` pointing at the full oracle dump (the `oracle` workflow's `oracle-full-dump` artifact) | `fidelity` workflow (`.github/workflows/fidelity.yml`, linux + macOS, PRs touching core/fidelity/fixtures/build.sh, nightly, manual); or by hand |
 | Oracle self-check | the dumper over `tools/oracle/dump/testdata/` | `./build.sh oracle --test` (Docker) |
 | Golden images | `tests/golden_runner/` renders the 9 cases of its golden set in the pinned Mesa image (`tools/golden`) and compares the decoded pixels, exactly, with `tests/golden/*.png` | `./build.sh test-golden [--update]` (Docker; the CI `golden` job) |
+| Viewer smoke | the debug build runs the viewer on the real DB under Xvfb: `--show t337 --frames 600` (a step that plays and loops), `--show p96 --frames 120` (a position at rest), `--frames 60` (default DB); each must exit 0 (3 = leak or bad free, from the tracking allocator; the binary is `-debug` without ASan/LSan because loading the real DB under ASan takes minutes, #229; ASan stays in `./build.sh test`) | `./build.sh smoke` (needs the submodule, not part of `ci`; the CI `build` job, ubuntu + debug) |
 | Hook tests | `tests/hooks/*.test.sh` | `./build.sh test` |
 
 - The **oracle** is the original GrappleMap, pinned and built in Docker; it is the source of truth

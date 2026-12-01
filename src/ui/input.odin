@@ -1,5 +1,6 @@
 package ui
 
+import "core:strings"
 import rl "vendor:raylib"
 
 // Binding is one key of the viewer (docs/specs/phase-3-viewer.md). `BINDINGS` is the only place keys are bound.
@@ -64,4 +65,52 @@ poll_camera_keys :: proc() -> (keys: bit_set[Camera_Key], reset: bool) {
 		}
 	}
 	return keys, rl.IsKeyPressed(CAMERA_RESET_KEY)
+}
+
+// ACTION_NAMES are the names `--actions` (debug builds, docs/screenshots) uses for each `Action`: the key that
+// triggers it. A new `Action` without a name does not compile.
+@(rodata)
+ACTION_NAMES := [Action]string {
+	.Next_Transition = "Tab",
+	.Prev_Transition = "ShiftTab",
+	.Play_Selected   = "Enter",
+	.Arrive          = "N",
+	.Back            = "Esc",
+	.Toggle_Play     = "Space",
+	.Speed_Down      = "[",
+	.Speed_Up        = "]",
+	.Toggle_Loop     = "L",
+	.Toggle_Mirror   = "M",
+	.Toggle_Swap     = "S",
+}
+
+// actions_from_names parses a comma-separated list of `ACTION_NAMES` ("M,S,Tab"; "" = none). `ok` is false for an
+// unknown name (and no actions are returned). The caller deletes the slice.
+actions_from_names :: proc(
+	text: string,
+	allocator := context.allocator,
+) -> (
+	actions: []Action,
+	ok: bool,
+) {
+	list: [dynamic]Action
+	list.allocator = allocator
+	if text != "" {
+		rest := text
+		for name in strings.split_iterator(&rest, ",") {
+			found := false
+			for n, a in ACTION_NAMES {
+				if n == name {
+					append(&list, a)
+					found = true
+					break
+				}
+			}
+			if !found {
+				delete(list)
+				return nil, false
+			}
+		}
+	}
+	return list[:], true
 }
