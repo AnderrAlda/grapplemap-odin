@@ -39,8 +39,15 @@ test_theme_presets_valid :: proc(t: ^testing.T) {
 			testing.expectf(t, s >= 0 && s <= 1, "%v: strength %d out of [0, 1]: %v", id, i, s)
 		}
 	}
-	testing.expect(
-		t,
-		THEMES[.Night].name != THEMES[.Day].name && THEMES[.Day].name != THEMES[.Classic].name,
-	)
+	for a in Theme_Id {
+		for b in Theme_Id {
+			testing.expectf(
+				t,
+				a == b || THEMES[a].name != THEMES[b].name,
+				"%v and %v share a name",
+				a,
+				b,
+			)
+		}
+	}
 }

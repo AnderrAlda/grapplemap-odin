@@ -25,7 +25,7 @@ tests): **PR 1** = `theme.odin` + `light_rig.odin`; **PR 2** = `sdf.odin`, branc
      full view.
    - Key: azimuth `yaw + KEY_AZIMUTH_OFFSET`, elevation `SHADOW_ELEVATION`; independent of pitch and zoom.
      `light_rig_shadow_dir` = key (one source, no duplicate formula).
-3. Tests (`theme_test.odin`, `light_rig_test.odin`), `src/render/CLAUDE.md` bullets, `changelog.d/234-sdf-scene-cpu-1.md`.
+3. Tests (`theme_test.odin`, `light_rig_test.odin`), `src/render/CLAUDE.md` bullets, `changelog.d/234-sdf-scene-cpu.md`.
 
 ### PR 2: SDF scene
 4. **`src/render/sdf.odin`**, all `f64`, zero allocations (fixed arrays):
@@ -57,7 +57,7 @@ tests): **PR 1** = `theme.odin` + `light_rig.odin`; **PR 2** = `sdf.odin`, branc
 
 ## Ficheros a tocar
 PR 1: `src/render/theme.odin`, `src/render/theme_test.odin`, `src/render/light_rig.odin`,
-`src/render/light_rig_test.odin`, `src/render/CLAUDE.md`, `changelog.d/234-sdf-scene-cpu-1.md`, this plan.
+`src/render/light_rig_test.odin`, `src/render/CLAUDE.md`, `changelog.d/234-sdf-scene-cpu.md`, this plan.
 PR 2: `src/render/sdf.odin`, `src/render/sdf_test.odin`, `src/render/CLAUDE.md`, `changelog.d/234-sdf-scene-cpu-2.md`.
 Not touched: `src/core/`, `mesh.odin`, `reference.odin`, `image.odin`, shaders, `src/ui`, `main.odin`, `build.sh`,
 `tests/golden/`, `reference/`, `.github/`, `docs/adr/` (#233's).
@@ -66,7 +66,7 @@ Not touched: `src/core/`, `mesh.odin`, `reference.odin`, `image.odin`, shaders, 
 Hand-built positions (no DB, no file system); tolerances only where the spec says ≈, written as a named `EPS` with
 the reason; tracking allocator (zero leaks).
 - PR 1:
-  - `theme_preset(.Classic).players == core.PLAYER_COLORS`; Night is the zero/default id; every preset has a name.
+  - `THEMES[.Classic].players == core.PLAYER_COLORS` (the global works; no `theme_preset`); Night is the zero/default id; every preset has a name.
   - `light_rig`: unit vectors; fill/rim angle to the view direction equals the constant's angle for several
     yaw/pitch; changing pitch leaves `key` unchanged; changing yaw by θ rotates `key` by θ about +y; key elevation =
     `SHADOW_ELEVATION`; `shadow_dir == key`.

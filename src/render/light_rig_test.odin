@@ -1,7 +1,6 @@
 package render
 
 import "app:core"
-import "core:math"
 import "core:testing"
 
 // LIGHT_RIG_EPS: the rig composes rotations with cr_sin/cr_cos, so identities such as "yaw + θ = rotation by θ" hold
@@ -116,7 +115,7 @@ test_light_rig_key_elevation_and_azimuth :: proc(t: ^testing.T) {
 		k := light_rig(cam).key
 		testing.expectf(
 			t,
-			abs(math.asin(k.y) - SHADOW_ELEVATION) <= LIGHT_RIG_EPS,
+			abs(k.y - core.cr_sin(SHADOW_ELEVATION)) <= LIGHT_RIG_EPS,
 			"elevation of %v",
 			k,
 		)
@@ -145,4 +144,29 @@ test_light_rig_key_front_and_above :: proc(t: ^testing.T) {
 	k := light_rig(camera_default(VIEWER_FOV)).key
 	testing.expect(t, k.y > 0)
 	testing.expect(t, k.z > 0)
+}
+
+// Key and fill light opposite sides of the view (key on the viewer's left, fill on the right), so no side of a body
+// is left to the rim and ambient alone. The camera's right axis is the first row of model_view's rotation.
+@(test)
+test_light_rig_key_and_fill_opposite_sides :: proc(t: ^testing.T) {
+	for cam in rig_cameras() {
+		mv := model_view(cam)
+		right := core.V3{mv[0], mv[4], mv[8]}
+		r := light_rig(cam)
+		testing.expectf(
+			t,
+			dot(r.key, right) < 0,
+			"key not on the left: %v (camera %v)",
+			r.key,
+			cam,
+		)
+		testing.expectf(
+			t,
+			dot(r.fill, right) > 0,
+			"fill not on the right: %v (camera %v)",
+			r.fill,
+			cam,
+		)
+	}
 }

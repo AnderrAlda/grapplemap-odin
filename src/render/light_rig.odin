@@ -11,24 +11,26 @@ Light_Rig :: struct {
 }
 
 // FILL_DIR_VIEW and RIM_DIR_VIEW are fixed directions in view space (x right, y up, +z toward the viewer), normalised
-// at run time with `normalize`. Fill: front-left and slightly up, so the side the key leaves dark is never black. Rim:
-// from behind and above, to outline the silhouettes against the background.
-FILL_DIR_VIEW :: core.V3{-0.6, 0.3, 0.75}
+// at run time with `normalize`. Fill: front-right and slightly up, opposite the key (front-left), so the side the key
+// leaves dark is never black. Rim: from behind and above, to outline the silhouettes against the background.
+FILL_DIR_VIEW :: core.V3{0.6, 0.3, 0.75}
 RIM_DIR_VIEW :: core.V3{0.4, 0.6, -0.8}
 
-// KEY_AZIMUTH_OFFSET is the key light's angle (radians) around +y from the camera's horizontal direction (the camera
-// at yaw 0 looks along −z, so the key at offset 0 would sit behind the viewer). SHADOW_ELEVATION is the key's fixed
+// KEY_AZIMUTH_OFFSET is the key light's horizontal angle (radians) from the direction toward the viewer, to the
+// viewer's left (the camera at yaw 0 looks along −z, so the key at offset 0 would sit right behind the viewer). SHADOW_ELEVATION is the key's fixed
 // angle (radians) above the horizon; the key is also the shadow direction.
 KEY_AZIMUTH_OFFSET :: core.PI / 6 // 30°
 SHADOW_ELEVATION :: core.PI * 55 / 180 // 55°
 
 // view_to_world is the rotation `Yᵀ(yaw)·Xᵀ(pitch)` that takes a view-space vector to world space: `model_view`'s
 // rotation is `X(pitch)·Y(yaw)` (`camera.odin`), and the transpose of a rotation is its inverse (`xrot(−a)`).
+@(private)
 view_to_world :: proc(cam: Camera) -> M {
 	return mat_mul(yrot(-cam.orientation.x), xrot(-cam.orientation.y))
 }
 
 // rotate_dir applies the rotation part of `m` to the direction `v`.
+@(private)
 rotate_dir :: proc(m: M, v: core.V3) -> core.V3 {
 	return {
 		m[0] * v.x + m[4] * v.y + m[8] * v.z,
@@ -37,8 +39,9 @@ rotate_dir :: proc(m: M, v: core.V3) -> core.V3 {
 	}
 }
 
-// key_dir_yaw0 is the key's direction when the camera's yaw is 0: azimuth `KEY_AZIMUTH_OFFSET` around +y from +z
-// (toward the viewer), elevation `SHADOW_ELEVATION`. Unit length by construction.
+// key_dir_yaw0 is the key's direction when the camera's yaw is 0: `KEY_AZIMUTH_OFFSET` from +z (toward the viewer)
+// to −x (the viewer's left), elevation `SHADOW_ELEVATION`. Unit length by construction.
+@(private)
 key_dir_yaw0 :: proc() -> core.V3 {
 	ce := core.cr_cos(SHADOW_ELEVATION)
 	return {
