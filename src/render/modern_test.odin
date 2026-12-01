@@ -111,7 +111,7 @@ test_modern_glsl_defines_match_constants :: proc(t: ^testing.T) {
 // them cannot be told apart from those uses, so the grep skips it rather than forbid a visual constant from taking
 // that value (RIM_POWER = 3.0, #235); every other define is still checked in every source.
 @(private = "file", rodata)
-STRUCTURAL_LITERALS := [?]string{"0", "1", "2", "3", "0.0", "0.25", "0.5", "1.0", "2.0", "3.0"}
+STRUCTURAL_LITERALS := [?]string{"0", "1", "2", "0.0", "0.25", "0.5", "1.0", "2.0", "3.0"}
 
 @(private = "file")
 is_structural_literal :: proc(text: string) -> bool {
@@ -191,6 +191,7 @@ test_structural_literals_skip_only_structural :: proc(t: ^testing.T) {
 	// The skip list covers the fullscreen triangle's numbers but no tuned march/SDF constant.
 	testing.expect(t, is_structural_literal("3.0"))
 	testing.expect(t, is_structural_literal("2"))
+	testing.expect(t, !is_structural_literal("3")) // SDF_TEXEL_COLOR_TAG, SDF_TEXEL_POINTS, SDF_GROUP_COUNT stay grepped
 	testing.expect(t, !is_structural_literal("27"))
 	buf: [64]u8
 	for d in MODERN_GLSL_DEFINES {
