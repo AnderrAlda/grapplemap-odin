@@ -332,3 +332,48 @@ test_parse_args_debug_options :: proc(t: ^testing.T) {
 		testing.expect(t, !ok, "release builds reject the debug-only options")
 	}
 }
+
+@(test)
+test_parse_args_style :: proc(t: ^testing.T) {
+	// `--image` defaults to the reference path; `--style` picks either, before or after the image options.
+	s, ok := parse_args({"app", "--image", "p96", "out.png"})
+	testing.expect(t, ok)
+	testing.expect_value(t, s.style, nil)
+	testing.expect_value(t, image_style(&s), render.Render_Style.Reference)
+
+	s, ok = parse_args({"app", "--image", "p96", "out.png", "--style", "modern"})
+	testing.expect(t, ok)
+	testing.expect_value(t, s.style, render.Render_Style.Modern)
+	testing.expect_value(t, image_style(&s), render.Render_Style.Modern)
+
+	s, ok = parse_args({"app", "--style", "reference", "--image", "p96", "out.png"})
+	testing.expect(t, ok)
+	testing.expect_value(t, image_style(&s), render.Render_Style.Reference)
+
+	// No window: accepted and ignored.
+	s, ok = parse_args({"app", "--headless", "--load", "db.txt", "--style", "modern"})
+	testing.expect(t, ok)
+	testing.expect_value(t, s.style, render.Render_Style.Modern)
+	testing.expect_value(t, s.image, nil)
+}
+
+@(test)
+test_parse_args_style_errors :: proc(t: ^testing.T) {
+	bad := [][]string {
+		{"app", "--image", "p96", "out.png", "--style"},
+		{"app", "--image", "p96", "out.png", "--style", "fancy"},
+		{"app", "--image", "p96", "out.png", "--style", "Modern"},
+		{"app", "--style", "--image", "p96", "out.png"},
+		{"app", "--style"},
+	}
+	for args in bad {
+		_, ok := parse_args(args)
+		testing.expectf(t, !ok, "%v must be a usage error", args)
+	}
+	// Through run_app: exit 6 before any database or window.
+	testing.expect_value(
+		t,
+		run_app({"app", "--image", "p96", "out.png", "--style", "fancy"}),
+		EXIT_USAGE_ERROR,
+	)
+}

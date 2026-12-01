@@ -21,7 +21,7 @@ EXIT_LOAD_ERROR :: 4 // the database was read but is not valid
 EXIT_IO_ERROR :: 5 // the database could not be read (`--load`, or the default one with `--show`/`--image`)
 EXIT_USAGE_ERROR :: 6 // bad command line (e.g. `--load` without a file, `--show` of an unknown entity)
 EXIT_RENDER_ERROR :: 7 // no GL context, the renderer failed to start or the render failed (`--image`, window)
-USAGE :: "usage: grapplemap [--headless] [--frames N] [--load <file>] [--show <entity>]\n       grapplemap --image <entity> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>]"
+USAGE :: "usage: grapplemap [--headless] [--frames N] [--load <file>] [--show <entity>]\n       grapplemap --image <entity> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>] [--style modern|reference]"
 BACKGROUND :: rl.Color{24, 26, 32, 255}
 
 // App_State holds all mutable application state; it is passed explicitly.
@@ -31,6 +31,7 @@ App_State :: struct {
 	load_path:  string, // `--load <file>`; "" = none
 	show:       string, // `--show <entity>`: the viewer starts there; "" = node 0
 	image:      Maybe(Image_Args), // `--image …` (image_cli.odin); nil = the window
+	style:      Maybe(render.Render_Style), // `--style modern|reference`; nil = the mode's default (image_style)
 	screenshot: string, // `--screenshot <file>` (debug builds): the viewer saves its last frame there; "" = no
 	actions:    string, // `--actions A,B,…` (debug builds): ui.ACTION_NAMES applied on frame 1; "" = none
 }
@@ -208,8 +209,8 @@ report_leaks :: proc(track: ^mem.Tracking_Allocator) -> bool {
 	return has_memory_problems(track)
 }
 
-// parse_args reads `--headless`, `--frames N`, `--load <file>`, `--show <entity>`, the debug-only `--screenshot <file>`/`--actions <names>` and the image options (parse_image_arg) from the
-// command line. `ok` is false for `--load`/`--show` without a value, `--show` with `--image`, `--screenshot`/`--actions` in a release build or with a bad value, a malformed image option, an image option without
+// parse_args reads `--headless`, `--frames N`, `--load <file>`, `--show <entity>`, `--style modern|reference`, the debug-only `--screenshot <file>`/`--actions <names>` and the image options (parse_image_arg) from the
+// command line. `ok` is false for `--load`/`--show` without a value, `--style` without a value or with another one, `--show` with `--image`, `--screenshot`/`--actions` in a release build or with a bad value, a malformed image option, an image option without
 // `--image`, and `--image` with `--headless`; `--frames` is lenient.
 @(private)
 parse_args :: proc(args: []string) -> (state: App_State, ok: bool) {
@@ -242,6 +243,21 @@ parse_args :: proc(args: []string) -> (state: App_State, ok: bool) {
 			}
 			i += 1
 			state.show = args[i]
+		case "--style":
+			// Here, not in parse_image_arg: the viewer takes it too (phase 4 spec). The viewer ignores it until #236
+			// wires the modern path; `--headless --load` (no window) accepts and ignores it.
+			if i + 1 >= len(args) {
+				return state, false
+			}
+			i += 1
+			switch args[i] {
+			case "modern":
+				state.style = .Modern
+			case "reference":
+				state.style = .Reference
+			case:
+				return state, false
+			}
 		case "--screenshot", "--actions":
 			// Debug-only (docs/screenshots, `./build.sh smoke`): a release build rejects them.
 			if !ODIN_DEBUG || i + 1 >= len(args) {
