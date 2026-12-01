@@ -47,6 +47,10 @@ sdf_test_player :: proc(shift: core.V3) -> (pl: core.Player) {
 	return
 }
 
+// SDF_OUTSIDE_STEP (m) puts a sample point just outside a bounding box face: any positive step works, 1 mm is far
+// above f64 rounding at 1 m.
+SDF_OUTSIDE_STEP :: 1e-3
+
 // SDF_TEST_SHIFT puts player 1 two metres to the side of player 0.
 SDF_TEST_SHIFT :: core.V3{2, 0, 0}
 
@@ -162,12 +166,9 @@ test_sdf_foot_toe_corner :: proc(t: ^testing.T) {
 	s := sdf_test_scene()
 	pl := sdf_test_player({})
 	for tri in FAT_TRIANGLES[3:] {
-		ankle, toe := tri[0], tri[2]
-		fwd := slab_fwd(pl, tri)
-		p := pl[toe] + fwd * r_of(toe)
-		if q := pl[toe] - fwd * r_of(toe); len3(q - pl[ankle]) > len3(p - pl[ankle]) {
-			p = q
-		}
+		// The toe corner, not the ankle's (which can fall inside the Ankle–Knee cone).
+		toe := tri[2]
+		p := pl[toe] + slab_fwd(pl, tri) * r_of(toe)
 		d := sdf_eval(s, 0, p)
 		testing.expectf(t, abs(d) <= SDF_FLANK_EPS, "toe corner %v: %v, want ≈ 0", toe, d)
 	}
@@ -189,8 +190,8 @@ test_sdf_fillet_at_torso_corners :: proc(t: ^testing.T) {
 		d,
 		-SMOOTH_K / 4,
 	)
-	// Shoulders and hips: on the hard union's surface up to the flank of the attached cone; the fillet makes the
-	// value smaller, by at most k/4.
+	// Shoulders and hips: the point is on both the slab corner and the attached cone's big end cap (the flank leaves
+	// the bigger sphere past its centre), so both are 0 and the fillet is the full k/4, the spec's [−k/4, 0] bound.
 	corners := [?]struct {
 		tri: [3]core.Joint,
 		j:   core.Joint,
@@ -203,16 +204,15 @@ test_sdf_fillet_at_torso_corners :: proc(t: ^testing.T) {
 	for c in corners {
 		p := pl[c.j] + slab_fwd(pl, c.tri) * r_of(c.j)
 		h := hard_min(s, 0, p)
+		testing.expectf(t, abs(h) <= SDF_EXACT_EPS, "%v: hard min %v, want 0", c.j, h)
 		d = sdf_eval(s, 0, p)
-		testing.expectf(t, h <= 0 && h > -SMOOTH_K / 4, "%v: hard min %v", c.j, h)
 		testing.expectf(
 			t,
-			d < h && d >= h - SMOOTH_K / 4,
-			"%v: %v, want in [%v, %v)",
+			abs(d + SMOOTH_K / 4) <= SDF_EXACT_EPS,
+			"%v: %v, want %v",
 			c.j,
 			d,
-			h - SMOOTH_K / 4,
-			h,
+			-SMOOTH_K / 4,
 		)
 	}
 }
@@ -271,11 +271,42 @@ test_sdf_degenerate_cone :: proc(t: ^testing.T) {
 	for p in points {
 		testing.expect_value(t, sdf_prim_dist(c, p), len3(p - b) - 0.05)
 	}
-	// Equality is degenerate too.
-	c = sdf_cone({0, 0, 0}, {0.02, 0, 0}, 0.05, 0.03, .Other, {})
+	// Equality (|a − b| = |ra − rb| exactly: binary-exact values) is degenerate too.
+	c = sdf_cone({0, 0, 0}, {0.5, 0, 0}, 0.75, 0.25, .Other, {})
 	testing.expect_value(t, c.kind, Sdf_Kind.Sphere)
 	testing.expect_value(t, c.p[0], core.V3{0, 0, 0})
-	testing.expect_value(t, c.r[0], 0.05)
+	testing.expect_value(t, c.r[0], 0.75)
+	// Just above equality it is a round cone.
+	c = sdf_cone({0, 0, 0}, {0.5, 0, 0}, 0.75, 0.375, .Other, {})
+	testing.expect_value(t, c.kind, Sdf_Kind.Round_Cone)
+}
+
+@(test)
+test_sdf_degenerate_slab :: proc(t: ^testing.T) {
+	// Three distinct collinear corners (cross product exactly 0): the slab is the union of its edges, radius
+	// interpolated along each edge. Binary-exact values, so the expected distances are exact.
+	slab := Sdf_Prim {
+		kind = .Slab,
+		p    = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}},
+		r    = {0.25, 0.5, 0.125},
+	}
+	cases := [?]struct {
+		p:    core.V3,
+		want: f64,
+	} {
+
+
+		// On the line, inside edge 0–1 and edge 1–2: the edge's own interpolated radius is the largest there (the long
+		// edge 2–0 interpolates 0.25 → 0.125 and gives less).
+		{{0.5, 0, 0}, -0.375}, // r = (0.25 + 0.5) / 2
+		{{1.5, 0, 0}, -0.3125}, // r = (0.5 + 0.125) / 2
+		{{-1, 0, 0}, 1 - 0.25}, // beyond corner 0
+		{{3, 0, 0}, 1 - 0.125}, // beyond corner 2
+	}
+	for tc in cases {
+		d := sdf_prim_dist(slab, tc.p)
+		testing.expectf(t, abs(d - tc.want) <= SDF_EXACT_EPS, "%v: %v, want %v", tc.p, d, tc.want)
+	}
 }
 
 @(test)
@@ -313,8 +344,6 @@ test_sdf_smin :: proc(t: ^testing.T) {
 
 @(test)
 test_sdf_scene_build_counts :: proc(t: ^testing.T) {
-	context.allocator = mem.panic_allocator()
-	context.temp_allocator = mem.panic_allocator()
 	s := sdf_test_scene()
 	for p in 0 ..< core.PLAYER_COUNT {
 		testing.expect_value(t, s.count[p], SDF_PRIMS_PER_PLAYER)
@@ -349,11 +378,17 @@ test_sdf_scene_build_counts :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, found, "no attached cone at %v", w)
 	}
-	// Every call below must not allocate either.
-	_ = sdf_eval(s, 0, {0, 1, 0})
-	_ = sdf_player_bounds(s, 0)
-	buf: [SDF_PACK_FLOATS]f32
-	_ = sdf_pack(s, buf[:])
+	// No call under test allocates: any allocation panics. Scoped, so the expectations above keep their allocator.
+	{
+		context.allocator = mem.panic_allocator()
+		context.temp_allocator = mem.panic_allocator()
+		built: Sdf_Scene
+		sdf_scene_build(sdf_test_position(), THEMES[.Night], &built)
+		_ = sdf_eval(built, 0, {0, 1, 0})
+		_ = sdf_player_bounds(built, 0)
+		buf: [SDF_PACK_FLOATS]f32
+		_ = sdf_pack(built, buf[:])
+	}
 }
 
 @(test)
@@ -389,12 +424,12 @@ test_sdf_player_bounds :: proc(t: ^testing.T) {
 		c := (box.min + box.max) / 2
 		for axis in 0 ..< 3 {
 			lo, hi := c, c
-			lo[axis] = box.min[axis] - 1e-3
-			hi[axis] = box.max[axis] + 1e-3
+			lo[axis] = box.min[axis] - SDF_OUTSIDE_STEP
+			hi[axis] = box.max[axis] + SDF_OUTSIDE_STEP
 			testing.expect(t, sdf_eval(s, p, lo) > 0)
 			testing.expect(t, sdf_eval(s, p, hi) > 0)
 		}
-		corner := box.max + {1e-3, 1e-3, 1e-3}
+		corner := box.max + {SDF_OUTSIDE_STEP, SDF_OUTSIDE_STEP, SDF_OUTSIDE_STEP}
 		testing.expect(t, sdf_eval(s, p, corner) > 0)
 	}
 }
@@ -449,7 +484,12 @@ test_sdf_pack_pads_unused_slots :: proc(t: ^testing.T) {
 	buf: [SDF_PACK_FLOATS]f32
 	testing.expect_value(t, sdf_pack(s, buf[:]), SDF_PACK_FLOATS)
 	last := buf[SDF_PACK_FLOATS - SDF_TEXELS_PER_PRIM * 4:]
-	// An empty slot is a sphere with radius −SDF_FAR: never the nearest primitive.
-	testing.expect_value(t, last[3], f32(-SDF_FAR))
-	testing.expect_value(t, Sdf_Kind(int(last[15]) % 4), Sdf_Kind.Sphere)
+	// An empty slot is a sphere at the origin with radius −SDF_FAR, group Other, colour 0: never the nearest primitive.
+	for f, i in last[:15] {
+		want := i == 3 ? f32(-SDF_FAR) : 0
+		testing.expectf(t, f == want, "padding float %d: %v, want %v", i, f, want)
+	}
+	tag := int(last[15])
+	testing.expect_value(t, Sdf_Kind(tag % 4), Sdf_Kind.Sphere)
+	testing.expect_value(t, Sdf_Group(tag / 4), Sdf_Group.Other)
 }

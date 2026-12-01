@@ -59,17 +59,21 @@ SDF_FAR: f64 : 1e30
 // feet (group Other).
 TORSO_SLABS :: 3
 
-// SDF_TEXELS_PER_PRIM RGBA32F texels per primitive; SDF_PACK_FLOATS is the whole packed scene (`sdf_pack`).
+// Packed sizes (`sdf_pack`): SDF_TEXELS_PER_PRIM RGBA32F texels per primitive, SDF_FLOATS_PER_TEXEL floats per texel
+// (RGBA), SDF_FLOATS_PER_PRIM per primitive and SDF_PACK_FLOATS for the whole scene.
 SDF_TEXELS_PER_PRIM :: 4
 SDF_FLOATS_PER_TEXEL :: 4
 SDF_FLOATS_PER_PRIM :: SDF_TEXELS_PER_PRIM * SDF_FLOATS_PER_TEXEL
 SDF_PACK_FLOATS :: core.PLAYER_COUNT * SDF_PRIMS_PER_PLAYER * SDF_FLOATS_PER_PRIM
 
-// SDF_TEXEL_COLOR_TAG is the texel holding `(color, tag)`; the texels before it hold the points and radii.
-SDF_TEXEL_COLOR_TAG :: 3
+// SDF_TEXEL_POINTS texels hold `(p[i], r[i])`, one per point; the next one, SDF_TEXEL_COLOR_TAG, holds `(color, tag)`.
+SDF_TEXEL_POINTS :: 3
+SDF_TEXEL_COLOR_TAG :: SDF_TEXEL_POINTS
+#assert(SDF_TEXEL_COLOR_TAG + 1 == SDF_TEXELS_PER_PRIM)
 
 // SDF_TAG_KINDS is the multiplier of the group in the packed tag: `tag = kind + SDF_TAG_KINDS·group`.
 SDF_TAG_KINDS :: 4
+#assert(len(Sdf_Kind) <= SDF_TAG_KINDS)
 
 @(private = "file")
 sdf_dot :: proc(a, b: core.V3) -> f64 {
@@ -202,8 +206,10 @@ closest_on_segment :: proc(p, a, b: core.V3) -> f64 {
 // sd_slab is `d_tri(p) − r(q)`: `q` the point of the (filled) triangle closest to `p`, `r(q)` the barycentric
 // interpolation of the corner radii at `q` (ADR 0008 decision 1). Not an exact distance (Lipschitz > 1). The closest
 // point is Ericson's `ClosestPtPointTriangle` (Real-Time Collision Detection, §5.1.5), which gives the barycentric
-// weights directly. A degenerate triangle (zero area) is the union of its three edges: the minimum over the edges of
-// `|p − q| − r(q)`, so no division by zero.
+// weights directly. A degenerate triangle (cross product exactly 0) is the union of its three edges: the minimum over
+// the edges of `|p − q| − r(q)`, so no division by zero. A nearly collinear one whose cross product rounds to a
+// nonzero value goes through Ericson, which is still safe: its edge denominators are the squared edge lengths, and
+// the interior case is only reached with `va, vb, vc > 0`.
 @(private = "file")
 sd_slab :: proc(p: core.V3, c: [3]core.V3, r: [3]f64) -> f64 {
 	a, b, cc := c[0], c[1], c[2]
@@ -328,10 +334,13 @@ sdf_player_bounds :: proc(scene: Sdf_Scene, player: int) -> Aabb {
 //   texel 0: (p[0].xyz, r[0])
 //   texel 1: (p[1].xyz, r[1])
 //   texel 2: (p[2].xyz, r[2])
-//   texel 3: (color.rgb, tag), tag = f32(kind) + SDF_TAG_KINDS·f32(group): kind = tag mod 4, group = tag / 4
+//   texel 3: (color.rgb, tag), tag = f32(kind) + SDF_TAG_KINDS·f32(group), an exact small integer; decode it as
+//            integers: `int t = int(tag); kind = t % 4; group = t / 4` (a float `tag / 4.0` is not the group)
 //            (kind 0 Round_Cone, 1 Slab, 2 Sphere; group 0 Torso, 1 Attached, 2 Other).
-// Unused points and radii are 0. A slot past `count` is padding: a Sphere at the origin with radius −SDF_FAR,
-// group Other, so it is never the nearest primitive.
+// Unused points and radii are 0. A slot past `count` is padding: a Sphere at the origin with radius −SDF_FAR, group
+// Other, colour 0, so it is never the nearest primitive. Only the distance may read it as is: anything else built
+// from the texture (analytic AO, shadow frustum, bounds) must skip slots with `r0 < 0`. `sdf_scene_build` always
+// fills all 27 slots, so today there is no padding; the rule keeps the shader correct if that changes.
 sdf_pack :: proc(scene: Sdf_Scene, out: []f32) -> int {
 	if len(out) < SDF_PACK_FLOATS {return 0}
 	pad := Sdf_Prim {
@@ -343,7 +352,7 @@ sdf_pack :: proc(scene: Sdf_Scene, out: []f32) -> int {
 		for i in 0 ..< SDF_PRIMS_PER_PLAYER {
 			prim := i < scene.count[p] ? scene.prims[p][i] : pad
 			o := out[(p * SDF_PRIMS_PER_PLAYER + i) * SDF_FLOATS_PER_PRIM:][:SDF_FLOATS_PER_PRIM]
-			for k in 0 ..< SDF_TEXEL_COLOR_TAG {
+			for k in 0 ..< SDF_TEXEL_POINTS {
 				o[SDF_FLOATS_PER_TEXEL * k + 0] = f32(prim.p[k].x)
 				o[SDF_FLOATS_PER_TEXEL * k + 1] = f32(prim.p[k].y)
 				o[SDF_FLOATS_PER_TEXEL * k + 2] = f32(prim.p[k].z)
