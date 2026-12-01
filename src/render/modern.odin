@@ -84,6 +84,10 @@ MODERN_DATA_WIDTH :: SDF_TEXELS_PER_PRIM
 MODERN_DATA_HEIGHT :: core.PLAYER_COUNT * SDF_PRIMS_PER_PLAYER
 #assert(MODERN_DATA_WIDTH * MODERN_DATA_HEIGHT * SDF_FLOATS_PER_TEXEL == SDF_PACK_FLOATS)
 
+// DATA_TEXTURE_UNIT is the texture unit the data texture is bound to for the body pass (`sdfData` samples it).
+@(private)
+DATA_TEXTURE_UNIT :: 0
+
 // FULLSCREEN_TRIANGLE_VERTICES: a background pass is one triangle covering the viewport (modern_bg.vs).
 @(private)
 FULLSCREEN_TRIANGLE_VERTICES :: 3
@@ -112,6 +116,7 @@ MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"SDF_GROUP_TORSO", f64(Sdf_Group.Torso), true},
 	{"SDF_GROUP_ATTACHED", f64(Sdf_Group.Attached), true},
 	{"SDF_GROUP_OTHER", f64(Sdf_Group.Other), true},
+	{"SDF_GROUP_COUNT", len(Sdf_Group), true},
 	{"MAX_STEPS", MAX_STEPS, true},
 	{"SMOOTH_K", SMOOTH_K, false},
 	{"SLAB_STEP_SCALE", SLAB_STEP_SCALE, false},
@@ -173,7 +178,7 @@ modern_shader_source :: proc(
 Modern_Error :: enum {
 	None,
 	Shader_Compile, // a GLSL source did not compile or link (raylib fell back to its default shader)
-	Shader_Interface, // a uniform of the GLSL is missing
+	Shader_Interface, // a uniform or vertex attribute of the GLSL is missing
 	Gl_Procs, // raylib's context gave no address for a GL function this file calls directly
 	Data_Texture, // the RGBA32F data texture could not be made or updated
 	Out_Of_Memory,
@@ -406,7 +411,7 @@ v3_to_f32 :: proc(v: core.V3) -> [3]f32 {
 // Gl_Saved_State is the GL state modern_draw_scene changes and restores, so raylib's 2D overlays drawn later work.
 @(private = "file")
 Gl_Saved_State :: struct {
-	culling, depth_test, alpha_to_coverage:                   bool,
+	culling, depth_test, alpha_to_coverage, blend:            bool,
 	depth_mask:                                               bool,
 	depth_func, cull_face, active_texture, texture, vao, vbo: i32,
 }
@@ -416,11 +421,12 @@ gl_save_state :: proc() -> (s: Gl_Saved_State) {
 	s.culling = gl.IsEnabled(gl.CULL_FACE)
 	s.depth_test = gl.IsEnabled(gl.DEPTH_TEST)
 	s.alpha_to_coverage = gl.IsEnabled(gl.SAMPLE_ALPHA_TO_COVERAGE)
+	s.blend = gl.IsEnabled(gl.BLEND)
 	gl.GetBooleanv(gl.DEPTH_WRITEMASK, &s.depth_mask)
 	gl.GetIntegerv(gl.DEPTH_FUNC, &s.depth_func)
 	gl.GetIntegerv(gl.CULL_FACE_MODE, &s.cull_face)
 	gl.GetIntegerv(gl.ACTIVE_TEXTURE, &s.active_texture)
-	gl.ActiveTexture(gl.TEXTURE0) // the data texture's unit; `texture` is unit 0's binding
+	gl.ActiveTexture(gl.TEXTURE0 + DATA_TEXTURE_UNIT) // `texture` is the data texture unit's binding
 	gl.GetIntegerv(gl.TEXTURE_BINDING_2D, &s.texture)
 	gl.GetIntegerv(gl.VERTEX_ARRAY_BINDING, &s.vao)
 	gl.GetIntegerv(gl.ARRAY_BUFFER_BINDING, &s.vbo)
@@ -441,6 +447,7 @@ gl_restore_state :: proc(s: Gl_Saved_State) {
 	gl_set(gl.CULL_FACE, s.culling)
 	gl_set(gl.DEPTH_TEST, s.depth_test)
 	gl_set(gl.SAMPLE_ALPHA_TO_COVERAGE, s.alpha_to_coverage)
+	gl_set(gl.BLEND, s.blend)
 	gl.DepthMask(s.depth_mask)
 	gl.DepthFunc(u32(s.depth_func))
 	gl.CullFace(u32(s.cull_face))
@@ -520,7 +527,8 @@ modern_draw_scene :: proc(
 	gl.Enable(gl.DEPTH_TEST)
 	gl.DepthFunc(gl.LESS)
 	gl.Enable(gl.CULL_FACE)
-	gl.CullFace(gl.FRONT)
+	gl.CullFace(gl.FRONT) // with raylib's glFrontFace(GL_CCW), which it never changes: proxy_box_vertices is CCW outward
+	gl.Disable(gl.BLEND) // opaque players: raylib leaves alpha blending on
 	gl.BindTexture(gl.TEXTURE_2D, r.data_texture) // unit 0 (gl_save_state)
 
 	rig := light_rig(cam)
@@ -536,7 +544,7 @@ modern_draw_scene :: proc(
 		{.Rim_Dir, rig.rim},
 	}
 	strength := [4]f32{f32(theme.key), f32(theme.fill), f32(theme.rim), f32(theme.ambient)}
-	unit: c.int = 0
+	unit: c.int = DATA_TEXTURE_UNIT
 	rlgl.EnableShader(r.body_shader.id)
 	rlgl.SetUniformMatrix(r.loc_body[.Mvp], to_raylib(mvp))
 	rlgl.SetUniform(r.loc_body[.Data], &unit, c.int(rl.ShaderUniformDataType.INT), 1)
@@ -564,6 +572,7 @@ modern_draw_scene :: proc(
 }
 
 // PROXY_BOX_VERTICES: a player's proxy box as a triangle list, 6 faces × 2 triangles × 3 vertices.
+@(private)
 PROXY_BOX_VERTICES :: 36
 
 // PROXY_BOX_FACES lists each face's corners in CCW order seen from outside (GL's default front face), a corner
@@ -580,6 +589,7 @@ PROXY_BOX_FACES := [6][4]int {
 
 // proxy_box_vertices writes `box` as PROXY_BOX_VERTICES vertices to `out`: each face as the triangles (a, b, c) and
 // (a, c, d) of its PROXY_BOX_FACES quad.
+@(private)
 proxy_box_vertices :: proc(box: Aabb, out: [][3]f32) {
 	assert(len(out) == PROXY_BOX_VERTICES, "proxy_box_vertices: size")
 	corner :: proc(box: Aabb, i: int) -> [3]f32 {
@@ -601,6 +611,7 @@ proxy_box_vertices :: proc(box: Aabb, out: [][3]f32) {
 // ray_box_entry is the slab test of the ray `origin + t·dir` against `box`: the parameters where it enters and leaves,
 // and whether it meets the box ahead of the origin (`t_exit ≥ max(t_enter, 0)`). A component of `dir` that is 0 is
 // parallel to that slab: inside it the slab does not limit `t`, outside it the ray misses. modern_body.fs does the same.
+@(private)
 ray_box_entry :: proc(origin, dir: core.V3, box: Aabb) -> (t_enter, t_exit: f64, hit: bool) {
 	t_enter, t_exit = -SDF_FAR, SDF_FAR
 	for axis in 0 ..< 3 {
@@ -620,17 +631,21 @@ ray_box_entry :: proc(origin, dir: core.V3, box: Aabb) -> (t_enter, t_exit: f64,
 
 // camera_eye is the camera's position in world space: the point `model_view` maps to the view origin,
 // `offset + view_to_world·(0, 0, distance)`.
+@(private)
 camera_eye :: proc(cam: Camera) -> core.V3 {
 	return cam.offset + rotate_dir(view_to_world(cam), {0, 0, cam.orientation.z})
 }
 
 // camera_forward is the unit view direction in world space (view-space −z).
+@(private)
 camera_forward :: proc(cam: Camera) -> core.V3 {
 	return rotate_dir(view_to_world(cam), {0, 0, -1})
 }
 
 // march_start is where a ray along the unit `dir` starts marching: the box entry `t_enter`, or the near plane when that
-// is farther (a camera inside the box), the near plane being `CAMERA_NEAR / (dir·forward)` along the ray.
+// is farther (a camera inside the box), the near plane being `CAMERA_NEAR / (dir·forward)` along the ray. Needs
+// `dir·forward > 0`, true for any ray through a rasterised fragment.
+@(private)
 march_start :: proc(t_enter: f64, dir, forward: core.V3) -> f64 {
 	cos_angle := dir.x * forward.x + dir.y * forward.y + dir.z * forward.z
 	return max(t_enter, core.CAMERA_NEAR / cos_angle)
@@ -638,6 +653,7 @@ march_start :: proc(t_enter: f64, dir, forward: core.V3) -> f64 {
 
 // frag_depth is the window depth modern_body.fs writes for the world point `p`: `(ndc.z + 1) / 2` with `mvp` the
 // scene's projection × model-view, as GL computes it for the rasterised mat under the default depth range [0, 1].
+@(private)
 frag_depth :: proc(mvp: M, p: core.V3) -> f64 {
 	z := mvp[2] * p.x + mvp[6] * p.y + mvp[10] * p.z + mvp[14]
 	w := mvp[3] * p.x + mvp[7] * p.y + mvp[11] * p.z + mvp[15]

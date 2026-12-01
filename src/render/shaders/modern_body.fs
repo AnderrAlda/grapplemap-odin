@@ -107,8 +107,8 @@ float sminPoly(float a, float b, float k) {
 
 // The player's distance at p (sdf_eval): min(smin(Torso, Attached), Other). `color` = the nearest primitive's.
 float sceneDist(vec3 p, out vec3 color) {
-    float groups[SDF_GROUP_OTHER + 1];
-    for (int g = 0; g <= SDF_GROUP_OTHER; g++) groups[g] = SDF_FAR;
+    float groups[SDF_GROUP_COUNT];
+    for (int g = 0; g < SDF_GROUP_COUNT; g++) groups[g] = SDF_FAR;
     float nearest = SDF_FAR;
     color = vec3(0.0);
     for (int i = 0; i < SDF_PRIMS_PER_PLAYER; i++) {
@@ -188,7 +188,8 @@ void main() {
     vec3 n = sceneNormal(p);
     float diffuse = lightStrength.w + lightStrength.x * max(dot(n, keyDir), 0.0) +
                     lightStrength.y * max(dot(n, fillDir), 0.0);
-    float rim = lightStrength.z * pow(1.0 - max(dot(n, -rd), 0.0), RIM_POWER) * max(dot(n, rimDir), 0.0);
+    // Clamped: f32 can give n·v slightly above 1, and pow of a negative base is undefined (NaN on some drivers).
+    float rim = lightStrength.z * pow(clamp(1.0 - dot(n, -rd), 0.0, 1.0), RIM_POWER) * max(dot(n, rimDir), 0.0);
     fragColor = vec4(base * diffuse + vec3(rim), 1.0);
 
     vec4 clip = mvp * vec4(p, 1.0); // frag_depth, under the current depth range
