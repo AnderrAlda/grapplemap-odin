@@ -52,22 +52,24 @@ Phase 4 needs nothing new in `core`.
 
 ADR 0006 gets one line linking to it and is otherwise unchanged.
 
-**`src/render/sdf.odin`.** The CPU side of the SDF, with no GL and unit tests. `Sdf_Scene` holds about 50 primitives
-per player, each with a colour:
+**`src/render/sdf.odin`.** The CPU side of the SDF, with no GL and unit tests. `Sdf_Scene` holds about 27 primitives
+per player (22 round cones and 5 slabs), each with a colour:
 - `Round_Cone`: the visible limbs. A limb with `mid_radius` is split in two at `(a + b) / 2`, as in `build_body`.
-- `Slab`: the five fat triangles. Each is a triangle with **per-corner radii**, giving `d(p) = d_tri(p) − r(q)`,
-  where `r(q)` is the barycentric interpolation of the corner radii at the closest point `q`. That gives the same
-  thickness `2·r` at each corner as the original's slab (`docs/original.md` §7.1). `d` is not an exact distance (its
-  Lipschitz constant is above 1), so the march scales its step by `SLAB_STEP_SCALE` (< 1).
-- `Sphere`: only joints that are not the end of any visible limb. A limb end already contains its joint sphere.
+- `Slab`: the five fat triangles (`FAT_TRIANGLES`): three for the torso and pelvis, and one per foot. Each is a
+  triangle with **per-corner radii**, giving `d(p) = d_tri(p) − r(q)`, where `r(q)` is the barycentric interpolation
+  of the corner radii at the closest point `q`. That gives the same thickness `2·r` at each corner as the original's
+  slab (`docs/original.md` §7.1). `d` is not an exact distance (its Lipschitz constant is above 1), so the march
+  scales its step by `SLAB_STEP_SCALE` (< 1).
+- `Sphere`: none in phase 4. Every joint is the end of a visible limb or a corner of a slab (`Core`), and both already
+  contain the joint's sphere. The type exists for the degenerate-cone fallback below.
 
 Blending rule (`SMOOTH_K`), within each player:
-- Round cones that share a joint are combined with a hard `min`. They meet with no bulge, because the joint sphere
-  is part of both.
-- The polynomial `smin` is used only between the slabs and the group of limbs and spheres attached to them: the
-  junctions where the torso meets the neck, arms and legs. Those junctions get a fillet.
-- That bounds the bulge (`smin(a, a, k) = a − k/4`) to those junctions. Wrists, fingers, ankles and toes keep the
-  original's radius exactly.
+- **Hard `min`**: between round cones, and between each foot slab and the foot's cones. They meet with no bulge,
+  because the joint's sphere is part of both.
+- **Polynomial `smin`**: only between the three torso and pelvis slabs and the limbs attached to them, i.e. where the
+  torso meets the neck, arms and legs. Those junctions get a fillet.
+- **Bulge**: `smin(a, a, k) = a − k/4`, so up to `SMOOTH_K/4` near the corners of the torso and pelvis slabs (Neck,
+  shoulders, hips) and nowhere else. Wrists, fingers, ankles, heels and toes keep the original's radius exactly.
 
 A round cone whose joints coincide, or with `|a − b| ≤ |r_a − r_b|`, falls back to the larger sphere. That input is
 reachable, not an invariant, so it gets no assert.
@@ -239,7 +241,7 @@ batches can't share files. 7 and 8 can go in one batch.
   the reference path (V disabled and absent from the tooltip). `--image --style modern` exits 7.
 - **Hot reload with a broken shader**: keep the last working program, print the GLSL log, and retry on the next save.
   It never exits and never falls back to the reference path because of it.
-- **Uniform limits**: the primitives (about 100 for both players) go in an `RGBA32F` data texture read with
+- **Uniform limits**: the primitives (about 54 for both players) go in an `RGBA32F` data texture read with
   `texelFetch` (no filtering), not in uniform arrays. That stays within ES 3.0's limits for phase 7.
 - **Ray misses inside the proxy box**: a fragment farther than the AA footprint is discarded. A march that hits
   `MAX_STEPS` without converging counts as a miss, so there are no speckles.
@@ -267,12 +269,13 @@ batches can't share files. 7 and 8 can go in one batch.
 ## Decisions and trade-offs
 - **SDF raymarch over meshes.**
   - Gains: real smooth fusion, no facets at any zoom, no per-frame mesh rebuild.
-  - Cost: fill rate, about 50 primitives × the march steps per covered pixel, plus about 100 for AO. Back-face-only
+  - Cost: fill rate, about 27 primitives × the march steps per covered pixel, plus about 54 for AO. Back-face-only
     proxy boxes bound it, and the bench measures it.
   - Rejected: dense capsule meshes show seams; marching cubes cost too much CPU per frame.
 - **`smin` only at the torso–limb junctions.**
   - A smooth union inflates a surface by `k/4` wherever two equal distances meet.
-  - Limb chains are therefore joined with a hard `min`, which is exact because they share the joint sphere.
+  - Limb chains and the foot slabs are therefore joined with a hard `min`, which is exact because they share the
+    joint sphere.
   - The fillet stays where it reads as anatomy, and the extremities keep the original's radii.
 - **Slabs with per-corner radii**, as thick as the original's torso and pelvis. The non-exact distance costs a step
   scale, so the march takes more steps.
@@ -306,8 +309,10 @@ batches can't share files. 7 and 8 can go in one batch.
      - inside a joint, on a limb axis;
      - between the players, `> 0`;
      - a point at distance `r` from a wrist, pointing away from the limb, gives `≈ 0` (no bulge);
-     - `corner + fwd·r_corner` of a slab gives `≈ 0` (the original's thickness);
-     - at a torso junction, the value is `≥ −SMOOTH_K/4`;
+     - an interior point of a torso slab's face offset by `fwd·r(q)`, where no limb attaches, gives `≈ 0` (the
+       original's thickness);
+     - `corner + fwd·r_corner` of a foot slab gives `≈ 0` (hard `min`, no bulge);
+     - at a torso or pelvis corner (Neck, shoulder, hip), the value is in `[−SMOOTH_K/4, 0]`;
      - a degenerate cone gives the larger sphere's distance.
    - `sdf_pack`: layout and count.
    - `light_rig`: fill and rim angles relative to the view; key and shadow independent of pitch and equal to each
