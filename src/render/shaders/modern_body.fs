@@ -1,7 +1,8 @@
 #version 330
 // Modern renderer, pass 4: raymarch one player's SDF inside its proxy box (ADR 0008 d1-d4, d7, d8). The distance is
 // `sdf_eval`'s formula (src/render/sdf.odin), read from `sdf_pack`'s data texture; the ray entry is
-// `ray_box_entry` + `march_start` and the depth `frag_depth` (src/render/modern.odin), their CPU mirrors.
+// `ray_box_entry` + `march_start`, the edge alpha `aa_coverage` and the depth `frag_depth` (src/render/modern.odin),
+// their CPU mirrors.
 
 in vec3 vWorld; // a back face of the proxy box: the ray's exit side
 
@@ -16,6 +17,8 @@ uniform vec3 keyDir; // unit, toward the light (light_rig)
 uniform vec3 fillDir;
 uniform vec3 rimDir;
 uniform vec4 lightStrength; // key, fill, rim, ambient (Theme)
+uniform int aa; // 1 = alpha-to-coverage edges (window with MSAA), 0 = every miss discarded (offscreen; ADR 0008 d8)
+uniform float pixelScale; // pixel footprint per metre along the ray (pixel_footprint_scale)
 
 out vec4 fragColor;
 
@@ -169,18 +172,33 @@ void main() {
     vec3 rd = normalize(vWorld - eye);
     vec2 span = rayBox(eye, rd);
     if (span.y < max(span.x, 0.0)) discard;
-    float t = max(span.x, CAMERA_NEAR / dot(rd, camForward)); // march_start
+    // march_start; dot(rd, camForward) > 0 for any ray through a rasterised fragment, as its CPU mirror needs.
+    float t = max(span.x, CAMERA_NEAR / dot(rd, camForward));
     bool hit = false;
+    float closest = SDF_FAR; // smallest d / pixel footprint along the ray, and where (aa_coverage)
+    float tClosest = t;
     for (int i = 0; i < MAX_STEPS; i++) {
         float d = sceneDist(eye + rd * t);
         if (d < HIT_EPS) {
             hit = true;
             break;
         }
+        float ratio = d / (t * pixelScale);
+        if (ratio < closest) {
+            closest = ratio;
+            tClosest = t;
+        }
         t += d * SLAB_STEP_SCALE;
         if (t > span.y) break;
     }
-    if (!hit) discard; // ADR 0008 d4 (no convergence = miss) and d8 (offscreen: no coverage, a near miss is a miss)
+    // ADR 0008 d4 (no convergence = miss) and d8: offscreen has no coverage, so a near miss is a miss; with aa, a miss
+    // within one footprint is drawn at its closest point with alpha 1 − closest (aa_coverage).
+    float alpha = 1.0;
+    if (!hit) {
+        if (aa == 0 || closest >= 1.0) discard;
+        alpha = 1.0 - max(closest, 0.0);
+        t = tClosest;
+    }
 
     vec3 p = eye + rd * t;
     vec3 base;
@@ -190,7 +208,7 @@ void main() {
                     lightStrength.y * max(dot(n, fillDir), 0.0);
     // Clamped: f32 can give n·v slightly above 1, and pow of a negative base is undefined (NaN on some drivers).
     float rim = lightStrength.z * pow(clamp(1.0 - dot(n, -rd), 0.0, 1.0), RIM_POWER) * max(dot(n, rimDir), 0.0);
-    fragColor = vec4(base * diffuse + vec3(rim), 1.0);
+    fragColor = vec4(base * diffuse + vec3(rim), alpha);
 
     vec4 clip = mvp * vec4(p, 1.0); // frag_depth, under the current depth range
     gl_FragDepth = (gl_DepthRange.diff * clip.z / clip.w + gl_DepthRange.near + gl_DepthRange.far) * 0.5;
