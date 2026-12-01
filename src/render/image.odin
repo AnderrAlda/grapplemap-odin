@@ -36,6 +36,7 @@ Image_Error :: enum {
 	Render_Texture, // raylib could not make the render texture, or the 16-bit depth left it incomplete
 	Readback, // reading the render texture back failed
 	Out_Of_Memory,
+	Modern_Draw, // modern_draw_scene failed (render_image_modern)
 }
 
 // image_position is the position an image shows (tools/oracle/images/images.cpp:135, spec "UX"):
@@ -114,6 +115,41 @@ render_image :: proc(
 		return .Out_Of_Memory
 	}
 
+	return read_back_downsampled(target, w2, h2, out)
+}
+
+// render_image_modern is render_image on the modern path (phase 4 spec, `image.odin`): the same `2w × 2h` render
+// texture, `image_camera`, readback and `downsample_2x`, drawn by `modern_draw_scene` with `theme`. Depth is raylib's
+// render-texture default (24 bits on Mesa), not `.Bits16`: a 16-bit step near 0.01 would make contact lines jagged.
+// No MSAA and `aa = false`: the 2× supersampling is the antialiasing, and misses are discarded (ADR 0008 d8).
+render_image_modern :: proc(
+	m: ^Modern_Renderer,
+	p: core.Position,
+	heading, w, h: int,
+	theme: Theme,
+	out: []u8,
+) -> Image_Error {
+	assert(w > 0 && h > 0 && len(out) == 3 * w * h, "render_image_modern: size")
+	w2, h2 := IMAGE_SUPERSAMPLE * w, IMAGE_SUPERSAMPLE * h
+	target := rl.LoadRenderTexture(c.int(w2), c.int(h2))
+	if !rl.IsRenderTextureValid(target) {
+		return .Render_Texture
+	}
+	defer rl.UnloadRenderTexture(target)
+
+	rl.BeginTextureMode(target)
+	cam := image_camera(image_ymax(p), heading)
+	err := modern_draw_scene(m, p, cam, f64(w2) / f64(h2), theme, false)
+	rl.EndTextureMode()
+	if err != .None {
+		return .Modern_Draw
+	}
+	return read_back_downsampled(target, w2, h2, out)
+}
+
+// read_back_downsampled reads the `w2 × h2` render texture back and reduces it into `out` (downsample_2x).
+@(private = "file")
+read_back_downsampled :: proc(target: rl.RenderTexture2D, w2, h2: int, out: []u8) -> Image_Error {
 	pixels := rlgl.ReadTexturePixels(
 		target.texture.id,
 		c.int(w2),

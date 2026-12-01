@@ -7,8 +7,10 @@ import "core:strconv"
 import "core:strings"
 import rl "vendor:raylib"
 
-// `--image <entity> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>]`: the
-// reference-path image of a named position, as `tools/oracle/images/images.cpp` (spec phase 3, "UX"). Two options
+// `--image <entity> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>]
+// [--style modern|reference]`: the image of a named position, as `tools/oracle/images/images.cpp` (spec phase 3,
+// "UX"), on the reference path by default or on the modern one (phase 4 spec; `--grid`/`--depth` do not apply
+// there). Two options
 // are left out of the usage line, for `./build.sh golden-measure` (tools/golden/README.md): `--grid quads|lines` and
 // `--depth raylib|16` (render.Image_Options; default render.IMAGE_OPTIONS_DEFAULT).
 
@@ -138,6 +140,39 @@ run_image :: proc(state: ^App_State, img: Image_Args) -> int {
 		return EXIT_RENDER_ERROR
 	}
 	defer rl.CloseWindow()
+	render_code: int
+	switch image_style(state) {
+	case .Reference:
+		render_code = render_reference_image(img, pos, pixels)
+	case .Modern:
+		render_code = render_modern_image(img, pos, pixels)
+	}
+	if render_code != 0 {
+		return render_code
+	}
+	image := rl.Image {
+		data    = raw_data(pixels),
+		width   = i32(img.width),
+		height  = i32(img.height),
+		mipmaps = 1,
+		format  = .UNCOMPRESSED_R8G8B8,
+	}
+	if !rl.ExportImage(image, strings.clone_to_cstring(img.out_path, context.temp_allocator)) {
+		fmt.eprintfln("error: cannot write %s", img.out_path)
+		return EXIT_IO_ERROR
+	}
+	return 0
+}
+
+// image_style is the path `--image` renders with: `--style`, or the reference path by default (phase 4 spec).
+@(private)
+image_style :: proc(state: ^App_State) -> render.Render_Style {
+	return state.style.? or_else .Reference
+}
+
+// render_reference_image renders `pos` into `pixels` on the reference path. Returns the exit code.
+@(private = "file")
+render_reference_image :: proc(img: Image_Args, pos: core.Position, pixels: []u8) -> int {
 	scene: render.Reference_Renderer
 	if err := render.reference_init(&scene); err != .None {
 		fmt.eprintfln("error: reference renderer: %v", err)
@@ -163,16 +198,30 @@ run_image :: proc(state: ^App_State, img: Image_Args) -> int {
 		fmt.eprintfln("error: --image: %v", err)
 		return EXIT_RENDER_ERROR
 	}
-	image := rl.Image {
-		data    = raw_data(pixels),
-		width   = i32(img.width),
-		height  = i32(img.height),
-		mipmaps = 1,
-		format  = .UNCOMPRESSED_R8G8B8,
+	return 0
+}
+
+// render_modern_image renders `pos` into `pixels` on the modern path with the default theme. Returns the exit code.
+@(private = "file")
+render_modern_image :: proc(img: Image_Args, pos: core.Position, pixels: []u8) -> int {
+	scene: render.Modern_Renderer
+	if err := render.modern_init(&scene); err != .None {
+		fmt.eprintfln("error: modern renderer: %v", err)
+		return EXIT_RENDER_ERROR
 	}
-	if !rl.ExportImage(image, strings.clone_to_cstring(img.out_path, context.temp_allocator)) {
-		fmt.eprintfln("error: cannot write %s", img.out_path)
-		return EXIT_IO_ERROR
+	defer render.modern_destroy(&scene)
+	theme := render.THEMES[.Night] // the default theme (phase 4 spec, "UX")
+	if err := render.render_image_modern(
+		&scene,
+		pos,
+		img.heading,
+		img.width,
+		img.height,
+		theme,
+		pixels,
+	); err != .None {
+		fmt.eprintfln("error: --image: %v", err)
+		return EXIT_RENDER_ERROR
 	}
 	return 0
 }
