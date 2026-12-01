@@ -37,6 +37,7 @@ rings/slices or a side count (`DrawSphereEx`, `DrawCylinderEx`, `DrawCapsule`,
    - **Reference path** (phase 3): reproduces the original's image for the golden tests. Fidelity over looks.
    - **Modern path** (phase 4): free look (per-pixel lighting, shadows, AA, other materials). Never compared with the
      oracle; it may share the reference path's meshes.
+     Its technique is [ADR 0008](0008-modern-render-path.md).
 2. **Reference path geometry: the original's meshes rebuilt on the CPU**, vertex for vertex, in `f64` with the
    original's formulas (icosphere subdivision with the `float` constants widened to `f64`; the pillar basis from
    `(1, 1, 1)`; the fat-triangle points and normals; `pi()` = `3.141593` in the pillar angles), converted to `f32` once
