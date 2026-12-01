@@ -3,8 +3,8 @@ Status: Accepted (decisions approved in the phase 4 spec, `docs/specs/phase-4-mo
 Date: 2026-12-01
 
 ## Context
-Paths `src/…` are in `reference/GrappleMap`; paths `vendor/…` are in the pinned Odin distribution (`.odin-version`,
-raylib 6.2); `§` refers to `docs/original.md`.
+Paths `src/…` are this repo's; paths `vendor/…` are in the pinned Odin distribution (`.odin-version`, raylib 6.2);
+`§` refers to `docs/original.md`.
 
 ADR 0006 decision 1 split rendering into two paths over the same `core` data. The **reference path** (phase 3)
 reproduces the original's images and is guarded by the golden images; the **modern path** was left free ("free look,
@@ -13,23 +13,24 @@ never compared with the oracle"). Phase 4 builds it and makes it the viewer's de
 
 What the body is made of (§7.1, `src/render/mesh.odin` `build_body`, `src/core/types.odin`):
 - Per player, 15 visible `SEGMENTS`; the seven with a `mid_radius` (Ankle–Knee, Knee–Hip and Elbow–Wrist on each
-  side, and Neck–Head) are drawn as two pillars through `(a + b) / 2`, so **22 truncated cones** per player. Shoulder–Elbow has no mid radius:
-  the upper arm is one cone.
+  side, and Neck–Head) are drawn as two pillars through `(a + b) / 2`, so **22 truncated cones** per player.
+  Shoulder–Elbow has no mid radius: the upper arm is one cone.
 - Five fat triangles per player (`FAT_TRIANGLES`, `src/render/constants.odin`): pelvis `(LeftHip, Core, RightHip)`,
   two torso slabs `(LeftShoulder, Neck, RightShoulder)` and `(LeftShoulder, Core, RightShoulder)`, which share the
   shoulder edge, and one per foot `(Ankle, Heel, Toe)`. Torso and pelvis share `Core`. Each corner has its joint's
   radius, and the slab is `2·r` thick at each corner.
-- Every joint is the end of a visible limb or a slab corner, so the joint spheres add nothing to the silhouette.
+- The pillars are uncapped and the slabs are flat prisms: the 23 joint spheres per player close the joins and round
+  the corners.
 
 What the pinned GL stack offers, checked in the sources:
-- raylib's OpenGL 3.3 backend (`GRAPHICS_API_OPENGL_33`, `vendor/raylib/rlgl/rlgl.odin:173`; our shaders are
-  `#version 330`, `src/render/shaders/reference.*`).
+- raylib's OpenGL 3.3 backend: the pinned `libraylib.a`'s default shaders are `#version 330` (ADR 0006, "Context"),
+  and so are ours (`src/render/shaders/reference.*`).
 - **MSAA 4×** through the window hint `ConfigFlag.MSAA_4X_HINT` (`vendor/raylib/raylib.odin:523`); the viewer already
   sets it (`src/viewer_app.odin:18`), and `libraylib.a` logs `DISPLAY: Trying to enable MSAA x4`.
-- **Alpha-to-coverage**: `GL_SAMPLE_ALPHA_TO_COVERAGE` (`vendor/OpenGL/constants.odin:608`), enabled through
+- **Alpha-to-coverage**: `gl.SAMPLE_ALPHA_TO_COVERAGE` (`vendor/OpenGL/constants.odin:608`), enabled through
   `vendor:OpenGL`, which `render` already loads (`gl.load_up_to` in `src/render/reference.odin:195`); `rlgl` has no
   setter for it.
-- **Float textures**: `PixelFormat.UNCOMPRESSED_R32G32B32A32` (`vendor/raylib/raylib.odin:807`, `GL_RGBA32F` =
+- **Float textures**: `PixelFormat.UNCOMPRESSED_R32G32B32A32` (`vendor/raylib/raylib.odin:807`, `gl.RGBA32F` in
   `vendor/OpenGL/constants.odin:894`) through `rlgl.LoadTexture`/`UpdateTexture`
   (`vendor/raylib/rlgl/rlgl.odin:544,547`). The pinned `libraylib.a` has refusal messages only for compressed formats
   (`GL: DXT … not supported` etc.), none for float ones.
@@ -40,7 +41,7 @@ What the pinned GL stack offers, checked in the sources:
   library ones: nothing to check in `vendor/`).
 
 **Phase 7 constraint** (wasm): WebGL 2 is OpenGL ES 3.0. The shaders stay GLSL 330 but use nothing ES 3.0 lacks: no
-uniform arrays of unbounded size, no filtering of float textures, no float render targets.
+large uniform arrays, no filtering of float textures, no float render targets.
 
 ## Decision
 1. **Bodies are raymarched as a signed distance field (SDF)** in a fragment shader, from `core`'s joints and radii.
@@ -50,6 +51,8 @@ uniform arrays of unbounded size, no filtering of float textures, no float rende
      `d(p) = d_tri(p) − r(q)`, `r(q)` the barycentric interpolation of the corner radii at the closest point `q` of
      the triangle. Same `2·r` thickness at each corner as the original's slab. `d` is not an exact distance (its
      Lipschitz constant is above 1), so the march scales its step by `SLAB_STEP_SCALE` < 1.
+   - No joint spheres: every joint is the end of a visible limb or a slab corner, and a round cone or a
+     per-corner-radius slab already contains its end and corner spheres.
    - **`Sphere`** only as the fallback of a degenerate round cone (coincident joints, or `|a − b| ≤ |r_a − r_b|`): the
      larger end sphere. That input is reachable, not an invariant: no assert.
 2. **Blending rule**, within one player only. **The two players never blend**: each player's proxy (decision 4)
@@ -58,8 +61,9 @@ uniform arrays of unbounded size, no filtering of float textures, no float rende
      smooth union there would bulge by `SMOOTH_K/4` along the seams.
    - **cone ↔ cone, and foot slab ↔ foot cones: hard `min`.** They share the joint's sphere, so they meet exactly
      with no bulge.
-   - **Polynomial `smin(·, ·, SMOOTH_K)` only between the torso/pelvis slab group and the cones attached to it**: the
-     neck half of Neck–Head, each upper arm (Shoulder–Elbow), and the hip half of each thigh (Knee–Hip).
+   - **Quadratic polynomial `smin` only between the torso/pelvis slab group and the cones attached to it**: the neck
+     half of Neck–Head, each upper arm (Shoulder–Elbow), and the hip half of each thigh (Knee–Hip).
+     `smin(a, b, k) = min(a, b) − h²·k/4`, with `h = max(k − |a − b|, 0)/k`.
    - Resulting formula, per player:
 
      ```
@@ -67,13 +71,14 @@ uniform arrays of unbounded size, no filtering of float textures, no float rende
               min(other cones, foot slabs) )
      ```
    - **Bulge**: `smin(a, a, k) = a − k/4`, so the surface grows by at most `SMOOTH_K/4`, and only near Neck, the
-     shoulders and the hips. Wrists, fingers, ankles, heels and toes keep the original's radii exactly.
+     shoulders and the hips (but see the self-contact exception below). Wrists, fingers, ankles, heels and toes keep
+     the original's radii exactly.
    - **Self-contact exception** (accepted): an attached limb lying against its own torso (an upper arm on the ribs,
      a thigh on the pelvis) also gets a fillet where it touches, because `smin` does not know where the junction
      is. A non-attached part (a hand or forearm on its own chest) meets the torso with a hard `min`: a crisp line,
      like the contact between players.
-   - `SMOOTH_K` and the exact `smin` polynomial are fixed in deliverable 2 (`sdf.odin`), with the formula above as
-     the contract between the CPU mirror and the GLSL.
+   - The formula and the `smin` above are the contract between the CPU mirror (`sdf_eval`) and the GLSL;
+     `SMOOTH_K`'s value is tuned in deliverable 2 (`sdf.odin`).
 3. **The primitives go in an `RGBA32F` data texture**, read with `texelFetch` (no filtering), both players in one
    texture (about 54 primitives), uploaded per frame with `UpdateTexture`. No uniform arrays: they would hit ES 3.0's
    uniform limits. The layout is `sdf_pack`'s, unit-tested.
@@ -98,8 +103,10 @@ uniform arrays of unbounded size, no filtering of float textures, no float rende
    the ray, so a ray that misses but passes within a pixel's footprint writes partial coverage; only a ray farther
    away is discarded. It is order-independent among the opaque bodies (no halo where one player's edge overlaps the
    other). Offscreen images (`render_image_modern`) have no MSAA: their antialiasing is the 2× render and truncating
-   2×2 downsample of `render_image`, with raylib's 24-bit depth (a 16-bit step is about 1.4 cm at 3 m with near 0.01,
-   which would make contact lines jagged).
+   2×2 downsample of `render_image`. With a single sample per pixel alpha-to-coverage changes nothing, so a
+   near-miss fragment would be written fully opaque and fatten the silhouette: the offscreen pass treats near misses
+   as misses (deliverable 3 sets the exact rule). Offscreen targets use raylib's 24-bit depth: a 16-bit step is about
+   1.4 cm at 3 m with near 0.01, which would make contact lines jagged.
 9. **Themes are presets in code** (`src/render/theme.odin`, `THEMES`): Night (dark, the default), Day (light) and
    Classic (`core.PLAYER_COLORS`, not redefined, on a white background). All values are named constants. No theme
    files.

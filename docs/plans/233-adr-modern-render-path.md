@@ -21,7 +21,7 @@ Docs-only PR. Model: opus. No code, no tests beyond `./build.sh ci` (changelog f
           `SMOOTH_K/4` bulge along those seams — review point 1;
         - cone ↔ cone and foot slab ↔ foot cones: hard `min` (shared joint spheres);
         - polynomial `smin(SMOOTH_K)` only between the torso/pelvis slab group and the cones **attached** to it (the
-          shoulder half of each upper arm, the hip half of each thigh, the neck half of Neck–Head);
+          upper arm, one cone since Shoulder–Elbow has no `mid_radius`, the hip half of each thigh, the neck half of Neck–Head);
         - the resulting formula: `d = min(smin(min(torso slabs), min(attached cones), K), min(other cones, foot slabs))`;
         - bulge ≤ `SMOOTH_K/4` only at Neck, shoulders and hips;
         - **self-contact exception** (review point 2): an attached limb lying against its own torso (upper arm on the
