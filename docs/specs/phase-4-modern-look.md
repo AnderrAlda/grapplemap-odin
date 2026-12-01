@@ -3,68 +3,215 @@
 Epic: #6 · Milestone: "Fase 4: Estética moderna" · Date: 2026-12-01
 
 ## Goal
-A second render path, the **modern path** of ADR 0006 decision 1, that becomes the viewer's default look while the
-reference path stays as it is: still the golden-image renderer and one key away in the viewer.
+Phase 4 adds a second render path, the **modern path** of ADR 0006 decision 1. It becomes the viewer's default look.
+The reference path stays as it is: it still renders the golden images and is one key away in the viewer.
 
 1. **Bodies as smooth fused capsules**, raymarched as a signed distance field (SDF) in a fragment shader. They use
-   the original's joint and limb radii from `core` and blend smoothly within a player, never between the two.
-2. **Lighting**: a key, fill and rim rig attached to the camera; soft shadows from a shadow map of the key light;
-   ambient occlusion computed analytically from the primitive list.
+   the original's joint, limb and fat-triangle radii from `core`. Fillets appear only where the torso meets a limb,
+   and the two players never blend into each other.
+2. **Lighting**: a key, fill and rim rig attached to the camera, soft shadows from a shadow map of the key light,
+   and ambient occlusion computed analytically from the primitive list.
 3. **Scene**: a procedural tatami that receives the shadows, a gradient background, and colour themes defined in
    code that a key cycles through.
 4. **Ghost player**: a key cycles between no ghost, player 0 at ~40 % opacity and player 1 at ~40 %, so grips hidden
    behind a body show.
-5. **Quality and tooling**: MSAA 4× for the raster parts, analytic antialiasing on the SDF edges, 60 fps measured by
-   a render bench, shader hot reload in debug builds, `--image --style modern` and before/after screenshots.
+5. **Quality and tooling**:
+   - MSAA 4× with alpha-to-coverage antialiasing on the SDF edges.
+   - 60 fps, measured by a render bench.
+   - Shader hot reload in debug builds.
+   - `--image --style modern`.
+   - Before/after screenshots.
 
-This list refines the epic's acceptance criteria (#6). When this spec is merged, MAIN rewrites the body of #6 with
+This list refines the epic's acceptance criteria (#6). Once this spec is merged, MAIN rewrites the body of #6 with
 it and links the phase-4 issues.
 
 ## Scope, files and interfaces
 
 ### Package layout
-The interfaces are illustrative, not a final API: each issue's plan fixes the names. The rules don't change: `core`
-imports nothing of `render`/`ui`, `render` only reads `core` (`src/render/CLAUDE.md`), and `ui` logic is separate
-from drawing (`src/ui/CLAUDE.md`). Phase 4 needs nothing new in `core`.
+The interfaces are illustrative, not a final API: each issue's plan fixes the names.
 
-| File | Contents |
-|---|---|
-| `docs/adr/0008-modern-render-path.md` | New ADR covering: SDF raymarching for the body; primitives packed in a data texture; one proxy box draw per player writing `gl_FragDepth`; a shadow map rendered by marching the same SDF; analytic AO; a light rig attached to the camera; themes; fallback to the reference path; debug-only hot reload. ADR 0006 gets one line linking to it and is otherwise unchanged. |
-| `src/render/sdf.odin` | CPU side of the SDF (no GL, unit-tested). `Sdf_Scene` holds, per player, a list of primitives: `Sphere` (joints, with the original's radius plus `OVERRIDE_RADIUS_DELTA` when a colour override applies); `Round_Cone` (limbs; split in two at `(a + b) / 2` when the limb has `mid_radius`, as in `build_body`); `Slab` (the five fat triangles of each player as triangles inflated by a small `SLAB_RADIUS`). Each primitive has a colour. `sdf_scene_build(pos: core.Position, theme: Theme, out: ^Sdf_Scene)` builds the scene. `sdf_pack(scene, out: ^[]f32)` writes the texel layout of the data texture. `sdf_player_bounds(scene, player) -> AABB` covers every primitive plus `SMOOTH_K`. `sdf_eval(scene, player, p: V3) -> f64` mirrors the GLSL in `f64` (`smin` polynomial with `SMOOTH_K`) so tests can check distances and signs. All of it uses persistent buffers that are cleared each frame, with no allocations per frame (the same pattern as `Body_Mesh`). |
-| `src/render/theme.odin` | `Theme` struct: `name`, `background_top`/`_bottom`, `mat`/`mat_seam`, `players: [2]V3`, `key`/`fill`/`rim` light strengths, `ambient`. `THEMES` is an array of presets: **Night** (dark, the default), **Day** (light) and **Classic** (the original's red `(1,0,0)` / blue `(0.15,0.15,1)` on white, `docs/original.md` §7.2). Only named constants, no magic numbers (`src/render/CLAUDE.md`). |
-| `src/render/modern.odin` + `shaders/modern_body.{vs,fs}`, `modern_mat.{vs,fs}`, `modern_bg.{vs,fs}`, `modern_shadow.fs` (embedded with `#load`) | `Modern_Renderer` with `modern_init(r) -> Modern_Error`, `modern_destroy` and `modern_draw_scene(r, pos, cam, aspect, theme, ghost: Ghost) -> Modern_Error`. Its passes: (1) the gradient background, a fullscreen triangle with no depth; (2) the shadow map, an orthographic view from the key light's direction with the bodies' SDF marched into a depth texture (`SHADOW_MAP_SIZE`); (3) the mat, a finite square of tatami tiles with seams and an edge falloff, procedural in the shader, receiving PCF shadows and contact AO; (4) the opaque player(s), each as one proxy box draw (`sdf_player_bounds`) whose fragments march their own player's SDF (`MAX_STEPS`, `HIT_EPS`), write `gl_FragDepth`, and shade with the rig, the shadow map and analytic AO over both players' primitives; (5) the ghost player, if any, drawn last with alpha blending, depth test on, depth write off, at `GHOST_ALPHA` ≈ 0.4 plus a fresnel edge term. Culling and depth state are set explicitly and restored afterwards, as `draw_scene` does. The camera is the original's matrices (`camera.odin`), as in phase 3. |
-| `src/render/light_rig.odin` | `light_rig(cam: Camera) -> Light_Rig`: key, fill and rim directions in world space, built from fixed angles relative to the view (unit-tested). The shadow direction is the key direction with the camera's **yaw only** and a fixed elevation (`SHADOW_ELEVATION`), so the shadow stays on the mat whatever the pitch. |
-| `src/render/hot_reload.odin` (`when ODIN_DEBUG`) | Polls the mtime of `src/render/shaders/*` at most every `HOT_RELOAD_INTERVAL` (0.5 s) and recompiles a shader when its file changes. A shader that fails to compile keeps the previous one and logs the GLSL error. Release builds compile none of this and embed the shaders with `#load`. |
-| `src/render/image.odin` | `Image_Options` gets `style: Render_Style` (`.Reference` by default, `.Modern`). `IMAGE_OPTIONS_DEFAULT` doesn't change, so the golden images don't either. `.Modern` renders the modern path offscreen with the default theme and no ghost. |
-| `src/ui/input.odin`, `src/ui/viewer.odin` | New actions and keys in `BINDINGS`/`ACTION_NAMES`: **V** `Toggle_Style` (modern ↔ reference), **T** `Cycle_Theme`, **G** `Cycle_Ghost` (none → player 0 → player 1). Their state (`style`, `theme`, `ghost`) lives in `Viewer` or a small `View_Options` next to it, and is unit-tested without a window. Mirror and swap stay view transforms of the position, so the modern path draws the same `Position` the reference path gets. `Cycle_Ghost` follows the colour: once swap is on, "player 0" means the body drawn in player 0's colour. |
-| `src/main.odin`, `src/viewer_app.odin` | `--style modern\|reference` for the viewer (default `modern`) and for `--image` (default `reference`). The viewer initialises both renderers. If `modern_init` fails, it prints a warning, starts on the reference path and V does nothing (exit 0). `--image --style modern` failing is exit 7 (render). |
-| `bench/render.odin` | Render bench: a hidden window, vsync off, offscreen at 1920×1080. It plays `t337` for 600 frames on each path and reports ms/frame p50/p95, with `glFinish` per frame so GPU time is included. `./build.sh bench` runs the load bench and the render bench; the render bench needs a display and fails with a clear message without one. It is not part of `ci`. |
-| `build.sh` (`smoke`) | The existing smoke runs now use the modern default. One run with `--style reference` is added, plus `--image --style modern` to a temporary PNG (exit 0, file not empty). |
-| Docs | `docs/architecture.md` (the two paths, the new files, the bench), `src/render/CLAUDE.md`, `src/ui/CLAUDE.md`, `CLAUDE.md` (keys V/T/G, `--style`), `docs/screenshots/` (before/after), `changelog.d/` fragments. |
+The rules don't change:
+- `core` imports nothing from `render` or `ui`.
+- `render` only reads `core` (`src/render/CLAUDE.md`).
+- `ui` logic stays separate from drawing (`src/ui/CLAUDE.md`).
+
+Phase 4 needs nothing new in `core`.
+
+**`docs/adr/0008-modern-render-path.md`.** A new ADR that records the decisions below:
+- SDF raymarching for the body, with the primitive model and the blending rule (`smin` only at the torso–limb
+  junctions).
+- The primitives packed in a data texture.
+- One proxy box per player, drawn with back faces only and writing `gl_FragDepth`.
+- The shadow map, rendered by marching the same SDF.
+- Analytic AO.
+- The light rig attached to the camera.
+- Alpha-to-coverage antialiasing.
+- Themes.
+- Fallback to the reference path.
+- Hot reload in debug builds only.
+
+ADR 0006 gets one line linking to it and is otherwise unchanged.
+
+**`src/render/sdf.odin`.** The CPU side of the SDF, with no GL and unit tests. `Sdf_Scene` holds about 50 primitives
+per player, each with a colour:
+- `Round_Cone`: the visible limbs. A limb with `mid_radius` is split in two at `(a + b) / 2`, as in `build_body`.
+- `Slab`: the five fat triangles. Each is a triangle with **per-corner radii**, giving `d(p) = d_tri(p) − r(q)`,
+  where `r(q)` is the barycentric interpolation of the corner radii at the closest point `q`. That gives the same
+  thickness `2·r` at each corner as the original's slab (`docs/original.md` §7.1). `d` is not an exact distance (its
+  Lipschitz constant is above 1), so the march scales its step by `SLAB_STEP_SCALE` (< 1).
+- `Sphere`: only joints that are not the end of any visible limb. A limb end already contains its joint sphere.
+
+Blending rule (`SMOOTH_K`), within each player:
+- Round cones that share a joint are combined with a hard `min`. They meet with no bulge, because the joint sphere
+  is part of both.
+- The polynomial `smin` is used only between the slabs and the group of limbs and spheres attached to them: the
+  junctions where the torso meets the neck, arms and legs. Those junctions get a fillet.
+- That bounds the bulge (`smin(a, a, k) = a − k/4`) to those junctions. Wrists, fingers, ankles and toes keep the
+  original's radius exactly.
+
+A round cone whose joints coincide, or with `|a − b| ≤ |r_a − r_b|`, falls back to the larger sphere. That input is
+reachable, not an invariant, so it gets no assert.
+
+Procs:
+- `sdf_scene_build(pos: core.Position, theme: Theme, out: ^Sdf_Scene)` builds the scene.
+- `sdf_pack(scene, out: ^[]f32)` writes the texel layout of the data texture.
+- `sdf_player_bounds(scene, player) -> AABB` covers every primitive plus `SMOOTH_K`.
+- `sdf_eval(scene, player, p: V3) -> f64` mirrors the GLSL in `f64`, so tests can check distances and signs.
+
+The buffers are persistent and cleared each frame, with no allocations per frame (the `Body_Mesh` pattern).
+
+**`src/render/theme.odin`.** A `Theme` struct with these fields:
+- `name`
+- `background_top`, `background_bottom`
+- `mat`, `mat_seam`
+- `players: [2]V3`
+- `key`, `fill` and `rim` light strengths
+- `ambient`
+
+`THEMES` holds three presets:
+- **Night**: dark, the default.
+- **Day**: light.
+- **Classic**: takes `core.PLAYER_COLORS` (it does not redefine them) on a white background.
+
+All values are named constants, with no magic numbers (`src/render/CLAUDE.md`).
+
+**`src/render/modern.odin` and its shaders.** The shaders are `shaders/modern_body.{vs,fs}`,
+`shaders/modern_mat.{vs,fs}`, `shaders/modern_bg.{vs,fs}` and `shaders/modern_shadow.fs`, embedded with `#load`.
+`Modern_Renderer` has these procs:
+- `modern_init(r) -> Modern_Error`
+- `modern_destroy`
+- `modern_draw_scene(r, pos, cam, aspect, theme, ghost: Ghost) -> Modern_Error`
+
+The passes, in order:
+1. **Gradient background**: a fullscreen triangle, with no depth.
+2. **Shadow map**: an orthographic view from the shadow direction (see `light_rig`). The SDF of the bodies is
+   marched into a depth texture of `SHADOW_MAP_SIZE`. Both players cast shadows, including the ghost.
+3. **Mat**: a finite square of tatami tiles with seams and an edge falloff, procedural in the shader. It receives
+   PCF shadows and contact AO.
+4. **Opaque players**: each player is one proxy box (`sdf_player_bounds`) drawn with front-face culling, so only back
+   faces are rasterised. The ray starts at `max(near plane, box entry)`, which also covers a camera inside the box.
+   Each fragment marches its own player's SDF (`MAX_STEPS`, `HIT_EPS`), writes `gl_FragDepth`, and shades with:
+   - the rig;
+   - the shadow map;
+   - analytic AO over both players' primitives, where a slab occludes as its three corner spheres.
+
+   Edges are antialiased with alpha-to-coverage under the window's MSAA 4×. The coverage comes from the closest
+   approach along the ray, so a ray that misses but passes within a pixel's footprint still writes partial coverage,
+   and only a ray farther away is discarded.
+5. **Ghost player**: if there is one, it is drawn last with alpha blending, depth test on and depth write off, at
+   `GHOST_ALPHA` ≈ 0.4 plus a fresnel edge term.
+
+Culling, depth and alpha-to-coverage state are set explicitly and restored afterwards, as `draw_scene` does. The
+camera is the original's matrices (`camera.odin`), as in phase 3.
+
+**`src/render/light_rig.odin`.** `light_rig(cam: Camera) -> Light_Rig` gives directions in world space, unit-tested:
+- **Fill and rim** use fixed angles relative to the full view.
+- **Key**: its direction is also the shadow direction, built from the camera's **yaw only** and a fixed elevation
+  (`SHADOW_ELEVATION`). The diffuse term `n·L` and the shadow map therefore always agree on the bodies, and the
+  shadow stays on the mat whatever the pitch.
+
+**`src/render/hot_reload.odin`** (`when ODIN_DEBUG`).
+- It finds the shaders through `#directory`, not the working directory.
+- It polls their mtime at most every `HOT_RELOAD_INTERVAL` (0.5 s) and recompiles a shader when its file changes.
+- If the files don't exist (a debug binary run elsewhere), it silently keeps the embedded copy.
+- If a shader fails to compile, it keeps the previous program and logs the GLSL error.
+- Release builds compile none of this.
+
+**`src/render/image.odin`.** A new `render_image_modern(m: ^Modern_Renderer, …)` sits next to `render_image`, using
+the same 2× render and truncating 2×2 downsample.
+- `render_image`, `Image_Options`, `IMAGE_OPTIONS_DEFAULT` and the golden runner's call
+  (`tests/golden_runner/golden_test.odin`) are **unchanged**.
+- The modern image uses raylib's 24-bit depth, not `.Bits16`: with near 0.01, a 16-bit step is about 1.4 cm at 3 m,
+  which would make the contact lines jagged.
+- Offscreen targets have no MSAA. The 2× supersampling is their antialiasing.
+
+**`src/main.odin` (`parse_args`) and `src/image_cli.odin`.**
+- `--style modern|reference` is parsed in `parse_args`, not in `parse_image_arg`, because both modes use it.
+- The default is `modern` for the viewer and `reference` for `--image`, which calls `render_image_modern` on `modern`.
+- `--style` with `--headless --load` (no window) is accepted and ignored.
+
+**`src/viewer_app.odin`.** The viewer initialises both renderers.
+- If `modern_init` fails, the viewer prints one warning and runs on the reference path, and the V binding is
+  disabled. The HUD's key tooltip, generated from `BINDINGS`, then omits V. Exit code 0.
+- A `modern_draw_scene` error at runtime is exit 7, as `draw_scene` already is (`src/viewer_app.odin:156-166`).
+- If `--image --style modern` fails, the exit code is 7.
+
+**`src/ui/input.odin`, `src/ui/viewer.odin`.** New actions and keys in `BINDINGS` and `ACTION_NAMES`:
+- **V**: `Toggle_Style` (modern ↔ reference).
+- **T**: `Cycle_Theme`.
+- **G**: `Cycle_Ghost` (none → player 0 → player 1).
+
+Their state (`style`, `theme`, `ghost`) lives in `Viewer` or in a small `View_Options` next to it, unit-tested without
+a window. Mirror and swap stay view transforms of the position, so the modern path draws the same `Position` as the
+reference path. `Cycle_Ghost` follows the colour: once swap is on, "player 0" means the body drawn in player 0's
+colour.
+
+**Render bench: package `bench_render`** (`bench/render/render.odin`). It is a separate package because package `bench`
+already has its `main`.
+- It opens a hidden 1920×1080 window with MSAA 4× (as the viewer has), vsync off.
+- It plays `t337` for 600 frames on each path, with `glFinish` per frame so GPU time is included.
+- It reports ms/frame p50/p95.
+- It runs through a new `./build.sh bench-render`, which needs a display. `./build.sh bench` and the CI `bench` job
+  (`.github/workflows/ci.yml`, `xvfb-run -a ./build.sh bench`) don't change, so CI never runs the render bench.
+
+**`build.sh`.**
+- `bench-render` (above).
+- The existing smoke runs now use the modern default, plus one run with `--style reference` and one with
+  `--image p96 <tmp>.png --style modern` (exit 0, file not empty).
+
+**Docs.**
+- `docs/architecture.md`: the two paths, the new files, the render bench.
+- `src/render/CLAUDE.md`, `src/ui/CLAUDE.md`.
+- `CLAUDE.md`: keys V/T/G, `--style`, `bench-render`.
+- `docs/screenshots/`: before/after.
+- `changelog.d/` fragments.
 
 ### Deliverables (proposed issues, each PR < 400 lines)
-1. **ADR 0008** (docs; this is a plan escalation).
-2. **SDF scene on the CPU**: `sdf.odin`, `theme.odin`, `light_rig.odin` with unit tests. No GL.
-3. **Modern renderer, bodies only**: `modern.odin`, background, body raymarch with the rig, analytic AA, and the
-   fallback to the reference path; wired into the viewer as the default, with V to toggle. Screenshots.
-4. **Mat, shadows and AO**: the procedural tatami, the shadow map pass with PCF, and analytic AO. Screenshots.
-5. **Themes and ghost**: T and G, the blended ghost pass, and the `ui` state with tests. Screenshots.
-6. **`--image --style modern` and render bench**: `image.odin`, `bench/render.odin`, the smoke additions, and the
-   bench numbers in the PR.
-7. **Shader hot reload (debug)**: `hot_reload.odin`.
-8. **Docs and closing**: architecture, the nested CLAUDE.md files, before/after screenshots and GIF, and epic #6
-   ticked.
+| # | Issue | Area | Model | Depends on |
+|---|---|---|---|---|
+| 1 | ADR 0008 (docs; plan escalation) | render | opus | – |
+| 2 | SDF scene on the CPU: `sdf.odin`, `theme.odin`, `light_rig.odin` + unit tests | render | opus | 1 |
+| 3 | Modern renderer, bodies only: `modern.odin`, background, body raymarch with the rig, alpha-to-coverage, `render_image_modern` + `--image --style modern`. Screenshots via `--image` | render | opus | 2 |
+| 4 | Viewer wiring: `--style` for the viewer, V, fallback, HUD without V, smoke additions | ui, infra | sonnet | 3 |
+| 5 | Mat, shadows and AO: tatami, shadow map pass with PCF, analytic AO. Screenshots | render | opus | 4 |
+| 6 | Themes and ghost: T and G, `ui` state with tests, blended ghost pass. Screenshots | render, ui | opus | 5 |
+| 7 | Render bench: `bench/render`, `./build.sh bench-render`, numbers in the PR | infra | sonnet | 6 |
+| 8 | Shader hot reload (debug): `hot_reload.odin` | render | sonnet | 6 |
+| 9 | Docs and closing: architecture, the nested CLAUDE.md files, before/after screenshots and GIF, epic #6 ticked | infra | sonnet | 7, 8 |
 
-Dependencies: 2 → 3 → {4, 5} → 6. 7 depends only on 3. 8 is last.
+The chain is linear up to 6, because 3, 5, 6 and 8 all touch `modern.odin` and the body shader, and the `/orchestrate`
+batches can't share files. 7 and 8 can go in one batch.
 
 ## Out of scope
-- Any change to the reference path, `--image`'s default output or the golden images (`tests/golden/`). The modern
-  path has **no** golden images.
+- Any change to the reference path, `render_image`, `--image`'s default output or the golden images
+  (`tests/golden/`). The modern path has **no** golden images.
+- Joint colour overrides in the modern path: nothing in phase 4 produces them. They come with the editor (phase 6),
+  which adds an `overrides` input to `sdf_scene_build`.
 - Themes loaded from a file and per-player opacity sliders. Theme editing is phase 5/6.
 - Automatic ghosting by occlusion, quality levels, dynamic resolution scaling.
 - Screen-space effects (SSAO, bloom, FXAA, DOF), textures or any new third-party asset.
-- Editor colours and overlays (`docs/original.md` §7.2 editor rows): phase 6.
-- GLSL ES / wasm: phase 7. The shaders stay GLSL 330 but avoid features ES 3.0 lacks (see the edge cases).
+- Editor colours and overlays (the editor rows of `docs/original.md` §7.2): phase 6.
+- GLSL ES / wasm: phase 7. The shaders stay GLSL 330 but avoid features ES 3.0 lacks.
 - Hot reload of code (DLL), and hot reload in release builds.
 - HUD changes beyond what the new keys strictly need. Help or legend overlays are phase 5.
 - The Backlog's tech-debt issues of phase 3.
@@ -72,82 +219,114 @@ Dependencies: 2 → 3 → {4, 5} → 6. 7 depends only on 3. 8 is last.
 ## UX / behaviour
 - **Start-up**: the viewer opens on the modern path with the Night theme and no ghost. `--style reference` starts on
   the faithful look.
-- **V** switches path instantly, keeping the camera, playback, mirror and swap. **T** cycles Night → Day → Classic.
-  **G** cycles none → player 0 ghost → player 1 ghost. The three keys work while playing and while paused.
-- **Lights follow the view**: orbiting never leaves the visible side of a body in the dark. The shadow falls on the
-  mat in a direction tied to the yaw, so turning the camera rotates it with the view and it never rises up the
-  bodies when the pitch changes.
-- **Body look**: the same silhouette as the original's, without facets. Joints blend into limbs with smooth
-  "fillets". The two players never blend into each other: where they touch, there is a crisp contact line with AO
-  darkening.
+- **V** switches path instantly, keeping the camera, playback, mirror and swap.
+- **T** cycles Night → Day → Classic.
+- **G** cycles none → player 0 ghost → player 1 ghost.
+- V, T and G work while playing and while paused.
+- **Lights follow the view**: orbiting never leaves the visible side of a body in the dark. The key light and the
+  shadow turn with the yaw, so the shadow stays on the mat and never rises up the bodies when the pitch changes.
+- **Body look**: the same silhouette and thickness as the original's, without facets. The torso blends into the neck,
+  arms and legs with smooth fillets.
+- **Contact between players**: they never blend into each other. Where they touch, there is a crisp contact line
+  with AO darkening.
 - **Ghost**: the ghost body is drawn translucent with brighter edges (fresnel), and the opaque body behind it shows
-  through, with its grips readable.
+  through, with its grips readable. The ghost still casts its shadow and its AO, because it is still there.
 - **`--image <e> out.png --style modern`**: the same framing as the reference image (`image_camera`, heading,
   `--mirror`/`--swap`), drawn in the modern look with the default theme.
 
 ## Edge cases
-- **Modern shaders fail to compile/link**, or there is no float data texture: the viewer warns once and runs on the
-  reference path (V disabled); `--image --style modern` exits 7.
-- **Hot reload with a broken shader**: keep the last working program, print the GLSL log, retry on the next save.
-  Never exit and never fall back to the reference path because of it.
-- **Uniform limits**: the primitives go in an `RGBA32F` data texture read with `texelFetch` (no filtering), not in
-  uniform arrays. That stays within ES 3.0's limits for phase 7.
-- **Ray misses inside the proxy box**: `discard`. A march that hits `MAX_STEPS` without converging counts as a miss
-  (no speckles). Any NaN in a primitive asserts on the CPU side in debug builds.
-- **Camera inside a proxy box** (zoomed into a body): culling is off and back faces are drawn, so the march starts
-  at the near plane instead of the box face.
+- **Modern shaders fail to compile or link**, or there is no float data texture: the viewer warns once and runs on
+  the reference path (V disabled and absent from the tooltip). `--image --style modern` exits 7.
+- **Hot reload with a broken shader**: keep the last working program, print the GLSL log, and retry on the next save.
+  It never exits and never falls back to the reference path because of it.
+- **Uniform limits**: the primitives (about 100 for both players) go in an `RGBA32F` data texture read with
+  `texelFetch` (no filtering), not in uniform arrays. That stays within ES 3.0's limits for phase 7.
+- **Ray misses inside the proxy box**: a fragment farther than the AA footprint is discarded. A march that hits
+  `MAX_STEPS` without converging counts as a miss, so there are no speckles.
+- **Degenerate round cone** (coincident joints): it falls back to the larger sphere, with no assert.
+- **Camera inside a proxy box** (zoomed into a body): only back faces are drawn, and the ray starts at the near plane.
 - **Depth interplay**: `gl_FragDepth` uses the same projection as the mat and grid, so bodies sink into the mat
-  correctly. The mat is at `y = 0`. `apply_limits` keeps each joint at `y ≥ radius` (`src/core/types.odin:170`),
-  but bodies from the DB may still touch the mat.
+  correctly. The mat is at `y = 0`. Our data has no ground limit: `apply_limits` (`y ≥ radius`) is the original's
+  (`src/positions.cpp:318-320`), runs only in its editor and is not in our `core`, so a DB body may touch or cross
+  the mat.
 - **Positions far from the origin**: the mat is finite (`MAT_HALF_SIZE`) with an edge falloff. The shadow map's
-  orthographic frustum fits the union of both players' bounds each frame (with a minimum size), not the mat, so
+  orthographic frustum fits the union of both players' bounds each frame, with a minimum size, not the mat, so
   shadow resolution doesn't depend on where the players stand.
-- **Mirror/swap**: they change only the position that is passed in. Swapped colours follow the bodies, and G names
-  players by colour.
-- **Colour overrides** (`docs/original.md` §7.2): honoured on the joint spheres. The colour is blended through the
-  same `smin` weight, so an override fades into the limb instead of ending in a seam.
+- **Mirror/swap**: they change only the position passed in. Swapped colours follow the bodies, and G names players by
+  colour.
+- **Alpha-to-coverage order**: it is order-independent among the opaque bodies, so there is no mat-coloured halo
+  where one player's edge overlaps the other.
 - **Zero-size window / HiDPI**: as in phase 3. The proxy and the projection use the render size, and the HUD uses
   screen coordinates.
 - **Weak GPU / llvmpipe (CI smoke)**: the smoke only checks exit codes. If 600 frames of SDF under llvmpipe make the
-  CI job too slow, the modern runs use fewer frames (the plan of deliverable 6 decides with timings), never a
-  smaller test.
-- **Performance budget**: the target is p95 ≤ 16.6 ms at 1920×1080 on Ander's machine with a real GPU. If the bench
-  misses it, the plan of deliverable 6 proposes per-limb proxies or a lower shadow-map resolution, with numbers.
+  CI job too slow, the modern runs use fewer frames (deliverable 4 decides with timings), never a smaller test.
+- **Performance budget**: the target is p95 ≤ 16.6 ms at 1920×1080 with MSAA 4× on Ander's machine with a real GPU.
+  If the bench misses it, deliverable 7's PR proposes, with numbers, per-limb-group proxies or a lower shadow-map
+  resolution.
 
 ## Decisions and trade-offs
-- **SDF raymarch over meshes**: real smooth fusion and no facets at any zoom, with no per-frame mesh rebuild. The cost
-  is fill rate: about 45 primitives × the march steps per covered pixel. One proxy box per player bounds that, and
-  the bench measures it. Dense capsule meshes were rejected because they show seams; marching cubes, because of the
-  CPU cost per frame.
-- **Shadow map + analytic AO** over all-SDF soft shadows or SSAO. The shadow map reuses the same SDF in one more pass
-  and lands on both the mat and the bodies. Analytic sphere/capsule occlusion is stable and noise-free, and needs no
-  G-buffer. SDF soft shadows would cost a second march per pixel.
-- **Rig attached to the camera, shadow by yaw only**: the bodies stay readable from every angle, at the cost of the
-  physical consistency of a studio. The shadow keeps a sense of ground.
-- **Same radii as the original**: the silhouette stays recognisable and comparable with the reference path (V
-  toggles between them). Stylised proportions were rejected.
-- **Themes in code**: no file I/O or parser, works on wasm. A theme file waits for the editor phase.
+- **SDF raymarch over meshes.**
+  - Gains: real smooth fusion, no facets at any zoom, no per-frame mesh rebuild.
+  - Cost: fill rate, about 50 primitives × the march steps per covered pixel, plus about 100 for AO. Back-face-only
+    proxy boxes bound it, and the bench measures it.
+  - Rejected: dense capsule meshes show seams; marching cubes cost too much CPU per frame.
+- **`smin` only at the torso–limb junctions.**
+  - A smooth union inflates a surface by `k/4` wherever two equal distances meet.
+  - Limb chains are therefore joined with a hard `min`, which is exact because they share the joint sphere.
+  - The fillet stays where it reads as anatomy, and the extremities keep the original's radii.
+- **Slabs with per-corner radii**, as thick as the original's torso and pelvis. The non-exact distance costs a step
+  scale, so the march takes more steps.
+- **Shadow map + analytic AO** over all-SDF soft shadows or SSAO.
+  - The shadow map reuses the same SDF in one more pass, and lands on both the mat and the bodies.
+  - Analytic sphere/capsule occlusion is stable and noise-free, and needs no G-buffer.
+  - SDF soft shadows would cost a second march per pixel.
+- **Rig attached to the camera**: fill and rim use the full view; the key and shadow use yaw and a fixed elevation.
+  The bodies stay readable from every angle and the shadow keeps a sense of ground. The cost is a studio's physical
+  consistency.
+- **Alpha-to-coverage AA**: it needs no sorting and uses the MSAA the window already has, and it exists in GL 3.3 and
+  ES 3.0. Offscreen images rely on their 2× supersampling instead.
+- **Themes in code**: no file I/O or parser, and it works on wasm. A theme file waits for the editor phase.
 - **Modern by default, reference one key away**: the user sees the new look first, and fidelity stays checkable at
-  any moment. The golden images and `--image` defaults are untouched.
+  any moment. The golden images, `render_image` and `--image`'s default are untouched.
 - **No golden images for the modern path**: its look will change while it is tuned. Unit tests on the CPU mirror,
-  smoke runs and screenshots in each PR guard it, and no regenerated golden images are needed.
-- **Fallback over a hard error** in the viewer: a GPU that can't run the modern path still shows the faithful one.
-- **Escalations in this phase**: ADR 0008 (plan); the smoke changes in `build.sh` (and the CI workflow, if the smoke
-  timings need it); the performance target, if the bench misses it.
+  smoke runs and screenshots in each PR guard it.
+- **A separate render bench** (`bench-render`): it keeps the GPU-dependent numbers out of the CI `bench` job, whose
+  llvmpipe numbers would mean nothing.
+- **Fallback over a hard error at init**: a GPU that can't run the modern path still shows the faithful one. Errors
+  during drawing keep phase 3's exit 7.
+- **Escalations in this phase**:
+  - ADR 0008 (plan).
+  - A CI workflow edit, only if the smoke timings need one.
+  - The performance target, if the bench misses it.
 
 ## End-to-end verification
 1. `./build.sh ci` is green locally and in CI, with zero leaks under the tracking allocator and ASan in tests.
-2. `./build.sh test` covers `sdf_scene_build`/`sdf_eval` (signs and distances at hand-computed points: inside a joint
-   sphere, on a limb axis, between the players > 0, `smin` continuity), `sdf_pack` (layout and count),
-   `light_rig` (angles relative to the view, shadow independent of pitch), `THEMES` (Classic = the original's
-   colours), and the new `ui` actions (V/T/G cycles, ghost following swap), all without a window.
-3. `./build.sh test-golden` passes **unchanged**: no file under `tests/golden/` is touched.
-4. `./build.sh smoke` exits 0 with the modern default (`--show t337`, `--show p96`, default DB), with
-   `--style reference`, and with `--image p96 <tmp>.png --style modern`.
-5. `./build.sh bench` on Ander's machine reports p50/p95 per path at 1920×1080. The numbers go in deliverable 6's PR
-   and meet the 16.6 ms p95 target, or come with the escalation.
-6. By hand with `./build/grapplemap-debug`: orbit and zoom (lights follow, shadow stays on the mat), V/T/G while
-   playing `t337`, mirror + swap + ghost together, zoom into a body, resize, HiDPI; editing `modern_body.fs` while
-   running reloads it, and a syntax error keeps the old shader.
-7. Before/after screenshots (reference vs modern, three themes, ghost) in `docs/screenshots/` and in the PRs; epic #6
-   with every box ticked and linked to its PR.
+2. `./build.sh test` covers these, all without a window:
+   - `sdf_scene_build` / `sdf_eval`, checked at hand-computed points:
+     - inside a joint, on a limb axis;
+     - between the players, `> 0`;
+     - a point at distance `r` from a wrist, pointing away from the limb, gives `≈ 0` (no bulge);
+     - `corner + fwd·r_corner` of a slab gives `≈ 0` (the original's thickness);
+     - at a torso junction, the value is `≥ −SMOOTH_K/4`;
+     - a degenerate cone gives the larger sphere's distance.
+   - `sdf_pack`: layout and count.
+   - `light_rig`: fill and rim angles relative to the view; key and shadow independent of pitch and equal to each
+     other.
+   - `THEMES`: Classic uses `core.PLAYER_COLORS`.
+   - The new `ui` actions: the V/T/G cycles, the ghost following swap, V disabled on fallback.
+3. `./build.sh test-golden` passes **unchanged**: no file under `tests/golden/` or the golden runner is touched.
+4. `./build.sh smoke` exits 0:
+   - with the modern default (`--show t337`, `--show p96`, default DB);
+   - with `--style reference`;
+   - with `--image p96 <tmp>.png --style modern`.
+5. `./build.sh bench-render` on Ander's machine reports p50/p95 per path at 1920×1080 with MSAA 4×. The numbers go in
+   deliverable 7's PR and meet the 16.6 ms p95 target, or come with the escalation. The CI `bench` job is unchanged.
+6. By hand with `./build/grapplemap-debug`:
+   - orbit and zoom: the lights follow and the shadow stays on the mat;
+   - V/T/G while playing `t337`;
+   - mirror + swap + ghost together;
+   - zoom into a body;
+   - resize, HiDPI;
+   - editing `modern_body.fs` while running reloads it, and a syntax error keeps the old shader.
+7. Before/after screenshots (reference vs modern, the three themes, ghost) in `docs/screenshots/` and in the PRs.
+   Epic #6 has every box ticked and linked to its PR.
