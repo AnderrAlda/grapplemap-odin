@@ -31,7 +31,9 @@ UNIFORM_BACKGROUND_BOTTOM :: "backgroundBottom"
 
 // MAX_STEPS is the march's step limit: a ray that has not converged by then is a miss (no speckles). HIT_EPS (m) is
 // the distance that counts as a hit. Starting values, tuned on screen with the body raymarch (#235).
+@(private)
 MAX_STEPS :: 96
+@(private)
 HIT_EPS :: 0.0005
 
 // The data texture holds `sdf_pack`'s output: one row per primitive slot (both players), one RGBA32F texel per packed
@@ -46,6 +48,7 @@ FULLSCREEN_TRIANGLE_VERTICES :: 3
 
 // Glsl_Define is one `#define name value` of the block modern_shader_source inserts: the GLSL never spells these
 // values (test_modern_glsl_no_literal_constants). `is_int` = written as a GLSL int, otherwise as a float literal.
+@(private)
 Glsl_Define :: struct {
 	name:   string,
 	value:  f64,
@@ -53,7 +56,7 @@ Glsl_Define :: struct {
 }
 
 // MODERN_GLSL_DEFINES are the Odin constants the modern shaders read, by the same name.
-@(rodata)
+@(private, rodata)
 MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"PLAYER_COUNT", core.PLAYER_COUNT, true},
 	{"SDF_PRIMS_PER_PLAYER", SDF_PRIMS_PER_PLAYER, true},
@@ -380,7 +383,9 @@ modern_draw_scene :: proc(
 		return .Data_Texture
 	}
 
-	gl.DepthMask(true) // glClear honours the depth mask
+	// A fresh depth buffer for the body pass (PR 2 of #235) and the mat (#237): anything drawn earlier in the frame
+	// loses its depth. glClear honours the depth mask.
+	gl.DepthMask(true)
 	gl.Clear(gl.DEPTH_BUFFER_BIT)
 
 	// Pass 1: background.

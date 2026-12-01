@@ -100,19 +100,46 @@ test_modern_glsl_defines_match_constants :: proc(t: ^testing.T) {
 	testing.expect_value(t, seen, len(want))
 }
 
+@(private = "file")
+MIN_GREPPED_INT :: 3
+
 @(test)
 test_modern_glsl_no_literal_constants :: proc(t: ^testing.T) {
-	// No GLSL source spells out the value of a generated constant: it must use the #define name. Single-digit
-	// integers are skipped (too common in GLSL to grep for: `vec2`, `* 2.0`, …).
+	// No GLSL source spells out the value of a generated constant: it must use the #define name. Integers below
+	// MIN_GREPPED_INT are skipped (the fullscreen triangle's `gl_VertexID == 1/2`); `vec2` or `2.0` never match
+	// (contains_token).
 	defer free_all(context.temp_allocator)
 	buf: [64]u8
 	for src in ([]string{string(MODERN_BG_VS), string(MODERN_BG_FS)}) {
+		code := strip_line_comments(src, context.temp_allocator)
 		for d in MODERN_GLSL_DEFINES {
-			if d.is_int && d.value < 10 {continue}
+			if d.is_int && d.value < MIN_GREPPED_INT {continue}
 			text := glsl_define_value(buf[:], d)
-			testing.expectf(t, !contains_token(src, text), "GLSL hard-codes %s (%s)", text, d.name)
+			testing.expectf(
+				t,
+				!contains_token(code, text),
+				"GLSL hard-codes %s (%s)",
+				text,
+				d.name,
+			)
 		}
 	}
+}
+
+// strip_line_comments returns `src` without its `//` comments (the GLSL here has no block comments).
+@(private = "file")
+strip_line_comments :: proc(src: string, allocator := context.allocator) -> string {
+	b := strings.builder_make(allocator)
+	rest := src
+	for line in strings.split_lines_iterator(&rest) {
+		code := line
+		if i := strings.index(line, "//"); i >= 0 {
+			code = line[:i]
+		}
+		strings.write_string(&b, code)
+		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
 }
 
 // contains_token reports whether `tok` occurs in `src` not touching another digit, letter, `_` or `.`.
@@ -140,6 +167,13 @@ contains_token :: proc(src, tok: string) -> bool {
 		}
 		from = at + 1
 	}
+}
+
+@(test)
+test_strip_line_comments :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	got := strip_line_comments("a = 4; // pass 4\n// 27\nb", context.temp_allocator)
+	testing.expect_value(t, got, "a = 4; \n\nb\n")
 }
 
 @(test)

@@ -9,7 +9,8 @@ import rl "vendor:raylib"
 
 // `--image <entity> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>]
 // [--style modern|reference]`: the image of a named position, as `tools/oracle/images/images.cpp` (spec phase 3,
-// "UX"), on the reference path by default or on the modern one (phase 4 spec; `--grid`/`--depth` do not apply there). Two options
+// "UX"), on the reference path by default or on the modern one (phase 4 spec; `--grid`/`--depth` do not apply
+// there). Two options
 // are left out of the usage line, for `./build.sh golden-measure` (tools/golden/README.md): `--grid quads|lines` and
 // `--depth raylib|16` (render.Image_Options; default render.IMAGE_OPTIONS_DEFAULT).
 
