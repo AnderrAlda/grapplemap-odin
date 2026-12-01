@@ -1,5 +1,6 @@
 package render
 
+import "app:core"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
@@ -20,10 +21,14 @@ define_value :: proc(src, name: string) -> (string, bool) {
 	return rest[:end], true
 }
 
+// MODERN_SOURCES are every GLSL source of the modern path.
+@(private = "file", rodata)
+MODERN_SOURCES := [?]string{MODERN_BG_VS, MODERN_BG_FS, MODERN_BODY_VS, MODERN_BODY_FS}
+
 @(test)
 test_modern_shader_source :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	for raw in ([]string{string(MODERN_BG_VS), string(MODERN_BG_FS)}) {
+	for raw in MODERN_SOURCES {
 		src, err := modern_shader_source(raw, context.temp_allocator)
 		testing.expect(t, err == nil)
 		// #version stays the first line; the defines follow it and the original body is kept.
@@ -110,7 +115,7 @@ test_modern_glsl_no_literal_constants :: proc(t: ^testing.T) {
 	// (contains_token).
 	defer free_all(context.temp_allocator)
 	buf: [64]u8
-	for src in ([]string{string(MODERN_BG_VS), string(MODERN_BG_FS)}) {
+	for src in MODERN_SOURCES {
 		code := strip_line_comments(src, context.temp_allocator)
 		for d in MODERN_GLSL_DEFINES {
 			if d.is_int && d.value < MIN_GREPPED_INT {continue}
@@ -204,6 +209,27 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 	// The background is a fullscreen triangle from gl_VertexID (no vertex attributes).
 	testing.expect(t, strings.contains(string(MODERN_BG_VS), "gl_VertexID"))
 	testing.expect(t, !strings.contains(string(MODERN_BG_VS), "\nin "))
+	// Every body uniform is declared in one of the body shaders; the proxy's position attribute in the vertex one.
+	body := strings.concatenate({MODERN_BODY_VS, MODERN_BODY_FS}, context.temp_allocator)
+	for name in BODY_UNIFORM_NAMES {
+		found := false
+		for decl in ([]string{"vec3", "vec4", "mat4", "int", "sampler2D"}) {
+			want := strings.concatenate(
+				{"uniform ", decl, " ", string(name), ";"},
+				context.temp_allocator,
+			)
+			found ||= strings.contains(body, want)
+		}
+		testing.expectf(t, found, "body shaders lack uniform %s", name)
+	}
+	testing.expect(
+		t,
+		strings.contains(
+			MODERN_BODY_VS,
+			strings.concatenate({"in vec3 ", ATTRIB_POSITION, ";"}, context.temp_allocator),
+		),
+	)
+	free_all(context.temp_allocator)
 }
 
 @(test)
@@ -217,4 +243,125 @@ test_modern_data_texture_layout :: proc(t: ^testing.T) {
 		MODERN_DATA_WIDTH * MODERN_DATA_HEIGHT * SDF_FLOATS_PER_TEXEL,
 		SDF_PACK_FLOATS,
 	)
+}
+
+@(test)
+test_ray_box_entry :: proc(t: ^testing.T) {
+	box := Aabb{{-1, -1, -1}, {1, 1, 1}}
+	// From outside: enters at the near face, leaves at the far one.
+	t0, t1, hit := ray_box_entry({0, 0, 5}, {0, 0, -1}, box)
+	testing.expect(t, hit)
+	testing.expect_value(t, t0, 4)
+	testing.expect_value(t, t1, 6)
+	// From inside: the entry is behind the origin (the march then starts at the near plane).
+	t0, t1, hit = ray_box_entry({0, 0, 0}, {0, 0, -1}, box)
+	testing.expect(t, hit && t0 < 0)
+	testing.expect_value(t, t1, 1)
+	// Parallel to the x and y faces, inside their slabs: only z limits.
+	t0, t1, hit = ray_box_entry({0.5, -0.5, 3}, {0, 0, -1}, box)
+	testing.expect(t, hit)
+	testing.expect_value(t, t0, 2)
+	testing.expect_value(t, t1, 4)
+	// Parallel and outside a slab, or pointing away, or passing beside: miss.
+	_, _, hit = ray_box_entry({2, 0, 3}, {0, 0, -1}, box)
+	testing.expect(t, !hit)
+	_, _, hit = ray_box_entry({0, 0, 5}, {0, 0, 1}, box)
+	testing.expect(t, !hit)
+	_, _, hit = ray_box_entry({0, 3, 5}, normalize({0, 0.1, -1}), box)
+	testing.expect(t, !hit)
+}
+
+@(test)
+test_proxy_box_vertices_outward_ccw :: proc(t: ^testing.T) {
+	box := Aabb{{-1, 0, 2}, {3, 2, 5}}
+	centre := (box.min + box.max) / 2
+	verts: [PROXY_BOX_VERTICES][3]f32
+	proxy_box_vertices(box, verts[:])
+	to64 :: proc(v: [3]f32) -> core.V3 {return {f64(v.x), f64(v.y), f64(v.z)}}
+	for tri in 0 ..< PROXY_BOX_VERTICES / 3 {
+		a, b, c := to64(verts[3 * tri]), to64(verts[3 * tri + 1]), to64(verts[3 * tri + 2])
+		n := cross(b - a, c - a)
+		mid := (a + b + c) / 3 - centre
+		// CCW seen from outside = the cross product points away from the centre (GL's front face), so front-face
+		// culling leaves the back faces.
+		testing.expectf(
+			t,
+			n.x * mid.x + n.y * mid.y + n.z * mid.z > 0,
+			"triangle %d faces inward",
+			tri,
+		)
+	}
+	// Every vertex is a box corner and every corner is used.
+	used: [8]bool
+	for v in verts {
+		corner := 0
+		for axis in 0 ..< 3 {
+			if f64(v[axis]) == box.max[axis] {
+				corner |= 1 << uint(axis)
+			} else {
+				testing.expect(t, f64(v[axis]) == box.min[axis])
+			}
+		}
+		used[corner] = true
+	}
+	for u in used {testing.expect(t, u)}
+}
+
+// view_point is `mv · p` (w = 1).
+@(private = "file")
+view_point :: proc(mv: M, p: core.V3) -> core.V3 {
+	return {
+		mv[0] * p.x + mv[4] * p.y + mv[8] * p.z + mv[12],
+		mv[1] * p.x + mv[5] * p.y + mv[9] * p.z + mv[13],
+		mv[2] * p.x + mv[6] * p.y + mv[10] * p.z + mv[14],
+	}
+}
+
+@(private = "file")
+EYE_TOLERANCE :: 1e-12
+
+@(test)
+test_camera_eye_and_forward :: proc(t: ^testing.T) {
+	cam := image_camera(1.2, 1)
+	cam.offset = {0.3, 0.4, -0.2}
+	mv := model_view(cam)
+	// The eye is the view-space origin; forward is view-space −z.
+	e := view_point(mv, camera_eye(cam))
+	for axis in 0 ..< 3 {testing.expect(t, abs(e[axis]) < EYE_TOLERANCE)}
+	f := view_point(mv, camera_eye(cam) + camera_forward(cam))
+	want := core.V3{0, 0, -1}
+	for axis in 0 ..< 3 {testing.expect(t, abs(f[axis] - want[axis]) < EYE_TOLERANCE)}
+}
+
+@(test)
+test_march_start :: proc(t: ^testing.T) {
+	forward := core.V3{0, 0, -1}
+	// Box entry ahead of the near plane: start there.
+	testing.expect_value(t, march_start(2, forward, forward), 2)
+	// Camera inside the box (entry behind): start on the near plane, farther along an oblique ray.
+	testing.expect_value(t, march_start(-1, forward, forward), core.CAMERA_NEAR)
+	oblique := normalize({0, 0.6, -0.8})
+	got := march_start(-1, oblique, forward)
+	testing.expect(t, abs(got - core.CAMERA_NEAR / 0.8) < EYE_TOLERANCE)
+}
+
+@(private = "file")
+DEPTH_TOLERANCE :: 1e-9
+
+@(test)
+test_frag_depth :: proc(t: ^testing.T) {
+	// A hit's depth is its window depth under the scene's projection: 0 on the near plane, 1 on the far one, and the
+	// same value the rasterised mat would get at that point.
+	cam := image_camera(1.2, 0)
+	aspect := 1.5
+	mvp := mat_mul(projection(cam, aspect), model_view(cam))
+	eye, fwd := camera_eye(cam), camera_forward(cam)
+	near := frag_depth(mvp, eye + fwd * core.CAMERA_NEAR)
+	far := frag_depth(mvp, eye + fwd * core.CAMERA_FAR)
+	testing.expect(t, abs(near) < DEPTH_TOLERANCE)
+	testing.expect(t, abs(far - 1) < DEPTH_TOLERANCE)
+	// Monotonic in view distance.
+	a := frag_depth(mvp, eye + fwd * 2)
+	b := frag_depth(mvp, eye + fwd * 3)
+	testing.expect(t, 0 < a && a < b && b < 1)
 }
