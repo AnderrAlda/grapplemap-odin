@@ -188,31 +188,23 @@ contains_token :: proc(src, tok: string) -> bool {
 
 @(test)
 test_structural_literals_skip_only_structural :: proc(t: ^testing.T) {
-	// The skip list covers the fullscreen triangle's numbers but no tuned march/SDF constant.
+	// The skip list covers the fullscreen triangle's numbers and nothing more.
 	testing.expect(t, is_structural_literal("3.0"))
 	testing.expect(t, is_structural_literal("2"))
 	testing.expect(t, !is_structural_literal("3")) // SDF_TEXEL_COLOR_TAG, SDF_TEXEL_POINTS, SDF_GROUP_COUNT stay grepped
 	testing.expect(t, !is_structural_literal("27"))
+	// The only float define the grep skips today is RIM_POWER; any other float must stay grepped.
 	buf: [64]u8
+	skipped_floats := 0
 	for d in MODERN_GLSL_DEFINES {
-		switch d.name {
-		case "MAX_STEPS",
-		     "SMOOTH_K",
-		     "SLAB_STEP_SCALE",
-		     "SDF_FAR",
-		     "HIT_EPS",
-		     "NORMAL_EPS",
-		     "CAMERA_NEAR":
-			text := glsl_define_value(buf[:], d)
-			testing.expectf(
-				t,
-				!is_structural_literal(text),
-				"%s (%s) escapes the grep",
-				d.name,
-				text,
-			)
+		if d.is_int {continue}
+		text := glsl_define_value(buf[:], d)
+		if is_structural_literal(text) {
+			testing.expectf(t, d.name == "RIM_POWER", "%s (%s) escapes the grep", d.name, text)
+			skipped_floats += 1
 		}
 	}
+	testing.expect_value(t, skipped_floats, 1)
 }
 
 @(test)

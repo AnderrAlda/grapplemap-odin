@@ -18,7 +18,7 @@ uniform vec3 fillDir;
 uniform vec3 rimDir;
 uniform vec4 lightStrength; // key, fill, rim, ambient (Theme)
 uniform int aa; // 1 = alpha-to-coverage edges (window with MSAA), 0 = every miss discarded (offscreen; ADR 0008 d8)
-uniform float pixelScale; // pixel footprint per metre along the ray (pixel_footprint_scale)
+uniform float pixelScale; // pixel footprint per metre (pixel_footprint_scale), times t along the ray
 
 out vec4 fragColor;
 
