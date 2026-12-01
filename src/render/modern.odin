@@ -9,8 +9,9 @@ import gl "vendor:OpenGL"
 import rl "vendor:raylib"
 import "vendor:raylib/rlgl"
 
-// Modern render path (ADR 0008; phase 4 spec, `modern.odin`). This PR: pass 1 (gradient background) and the
-// per-frame SDF data texture; the body raymarch (pass 4) lands with the rest of #235.
+// Modern render path (ADR 0008; phase 4 spec, `modern.odin`): pass 1 (gradient background) and pass 4 (opaque
+// players: each player's proxy box raymarching its SDF from the per-frame data texture). The mat, shadows and AO are
+// #237's; edge antialiasing (alpha-to-coverage) is not wired yet, so a miss is always discarded.
 
 // Render_Style picks the render path: `.Reference` = the original's look (reference.odin), `.Modern` = this file.
 Render_Style :: enum {
@@ -22,6 +23,10 @@ Render_Style :: enum {
 MODERN_BG_VS :: #load("shaders/modern_bg.vs", string)
 @(private)
 MODERN_BG_FS :: #load("shaders/modern_bg.fs", string)
+@(private)
+MODERN_BODY_VS :: #load("shaders/modern_body.vs", string)
+@(private)
+MODERN_BODY_FS :: #load("shaders/modern_body.fs", string)
 
 // Uniform names shared with the GLSL (test_modern_shader_names_match keeps them in sync).
 @(private)
@@ -29,18 +34,59 @@ UNIFORM_BACKGROUND_TOP :: "backgroundTop"
 @(private)
 UNIFORM_BACKGROUND_BOTTOM :: "backgroundBottom"
 
+// Body_Uniform names modern_body's uniforms; BODY_UNIFORM_NAMES are their GLSL names (test_modern_shader_names_match).
+@(private)
+Body_Uniform :: enum {
+	Mvp,
+	Data,
+	Player,
+	Eye,
+	Forward,
+	Box_Min,
+	Box_Max,
+	Key_Dir,
+	Fill_Dir,
+	Rim_Dir,
+	Light_Strength,
+}
+
+@(private, rodata)
+BODY_UNIFORM_NAMES := [Body_Uniform]cstring {
+	.Mvp            = "mvp",
+	.Data           = "sdfData",
+	.Player         = "player",
+	.Eye            = "eye",
+	.Forward        = "camForward",
+	.Box_Min        = "boxMin",
+	.Box_Max        = "boxMax",
+	.Key_Dir        = "keyDir",
+	.Fill_Dir       = "fillDir",
+	.Rim_Dir        = "rimDir",
+	.Light_Strength = "lightStrength",
+}
+
 // MAX_STEPS is the march's step limit: a ray that has not converged by then is a miss (no speckles). HIT_EPS (m) is
-// the distance that counts as a hit. Starting values, tuned on screen with the body raymarch (#235).
+// the distance that counts as a hit. NORMAL_EPS (m) is the offset of the tetrahedron gradient that gives the normal.
+// RIM_POWER sharpens the rim term `(1 − n·v)^RIM_POWER` toward the silhouette. Checked on screen with p96 (#235):
+// no speckles or holes with these and SMOOTH_K/SLAB_STEP_SCALE as they are.
 @(private)
 MAX_STEPS :: 96
 @(private)
 HIT_EPS :: 0.0005
+@(private)
+NORMAL_EPS :: 0.0005
+@(private)
+RIM_POWER :: 2.5
 
 // The data texture holds `sdf_pack`'s output: one row per primitive slot (both players), one RGBA32F texel per packed
 // texel, so texel (x, y) is texel `y·SDF_TEXELS_PER_PRIM + x` of `sdf_pack`'s layout.
 MODERN_DATA_WIDTH :: SDF_TEXELS_PER_PRIM
 MODERN_DATA_HEIGHT :: core.PLAYER_COUNT * SDF_PRIMS_PER_PLAYER
 #assert(MODERN_DATA_WIDTH * MODERN_DATA_HEIGHT * SDF_FLOATS_PER_TEXEL == SDF_PACK_FLOATS)
+
+// DATA_TEXTURE_UNIT is the texture unit the data texture is bound to for the body pass (`sdfData` samples it).
+@(private)
+DATA_TEXTURE_UNIT :: 0
 
 // FULLSCREEN_TRIANGLE_VERTICES: a background pass is one triangle covering the viewport (modern_bg.vs).
 @(private)
@@ -70,11 +116,15 @@ MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"SDF_GROUP_TORSO", f64(Sdf_Group.Torso), true},
 	{"SDF_GROUP_ATTACHED", f64(Sdf_Group.Attached), true},
 	{"SDF_GROUP_OTHER", f64(Sdf_Group.Other), true},
+	{"SDF_GROUP_COUNT", len(Sdf_Group), true},
 	{"MAX_STEPS", MAX_STEPS, true},
 	{"SMOOTH_K", SMOOTH_K, false},
 	{"SLAB_STEP_SCALE", SLAB_STEP_SCALE, false},
 	{"SDF_FAR", SDF_FAR, false},
 	{"HIT_EPS", HIT_EPS, false},
+	{"NORMAL_EPS", NORMAL_EPS, false},
+	{"RIM_POWER", RIM_POWER, false},
+	{"CAMERA_NEAR", core.CAMERA_NEAR, false},
 }
 
 // glsl_define_value writes `d.value` as GLSL source into `buf`: an int, or the shortest f64 round-trip text with a
@@ -128,22 +178,28 @@ modern_shader_source :: proc(
 Modern_Error :: enum {
 	None,
 	Shader_Compile, // a GLSL source did not compile or link (raylib fell back to its default shader)
-	Shader_Interface, // a uniform of the GLSL is missing
+	Shader_Interface, // a uniform or vertex attribute of the GLSL is missing
 	Gl_Procs, // raylib's context gave no address for a GL function this file calls directly
 	Data_Texture, // the RGBA32F data texture could not be made or updated
 	Out_Of_Memory,
 }
 
-// Modern_Renderer owns the shaders, the empty VAO of the fullscreen passes, the SDF data texture and the per-frame
-// CPU scene and packed buffer (persistent: no allocation per frame). Needs a GL context (after `rl.InitWindow`).
+// Modern_Renderer owns the shaders, the empty VAO of the fullscreen passes, the proxy boxes' VAO/VBO, the SDF data
+// texture and the per-frame CPU scene, packed buffer and proxy vertices (persistent: no allocation per frame). Needs a
+// GL context (after `rl.InitWindow`).
 Modern_Renderer :: struct {
 	bg_shader:     rl.Shader,
 	loc_bg_top:    c.int,
 	loc_bg_bottom: c.int,
+	body_shader:   rl.Shader,
+	loc_body:      [Body_Uniform]c.int,
 	empty_vao:     u32, // core profile needs a bound VAO even for a draw without attributes
+	proxy_vao:     u32,
+	proxy_vbo:     u32,
 	data_texture:  u32,
 	scene:         Sdf_Scene,
 	packed:        [SDF_PACK_FLOATS]f32,
+	proxy:         [core.PLAYER_COUNT * PROXY_BOX_VERTICES][3]f32,
 }
 
 @(private = "file")
@@ -225,6 +281,15 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 		rawptr(gl.impl_DepthMask),
 		rawptr(gl.impl_DepthFunc),
 		rawptr(gl.impl_Clear),
+		rawptr(gl.impl_CullFace),
+		rawptr(gl.impl_ActiveTexture),
+		rawptr(gl.impl_GenBuffers),
+		rawptr(gl.impl_DeleteBuffers),
+		rawptr(gl.impl_BindBuffer),
+		rawptr(gl.impl_BufferData),
+		rawptr(gl.impl_BufferSubData),
+		rawptr(gl.impl_VertexAttribPointer),
+		rawptr(gl.impl_EnableVertexAttribArray),
 	}
 	for p in procs {
 		if p == nil {
@@ -244,11 +309,41 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 		return .Shader_Interface
 	}
 
+	r.body_shader, err = modern_load_shader(MODERN_BODY_VS, MODERN_BODY_FS, allocator)
+	if err != .None {
+		modern_destroy(r)
+		return err
+	}
+	for name, u in BODY_UNIFORM_NAMES {
+		r.loc_body[u] = rl.GetShaderLocation(r.body_shader, name)
+		if r.loc_body[u] < 0 {
+			modern_destroy(r)
+			return .Shader_Interface
+		}
+	}
+	attrib := rl.GetShaderLocationAttrib(r.body_shader, ATTRIB_POSITION)
+	if attrib < 0 {
+		modern_destroy(r)
+		return .Shader_Interface
+	}
+
 	gl.GenVertexArrays(1, &r.empty_vao)
-	if r.empty_vao == 0 {
+	gl.GenVertexArrays(1, &r.proxy_vao)
+	gl.GenBuffers(1, &r.proxy_vbo)
+	if r.empty_vao == 0 || r.proxy_vao == 0 || r.proxy_vbo == 0 {
 		modern_destroy(r)
 		return .Out_Of_Memory
 	}
+	prev_vao, prev_vbo: i32
+	gl.GetIntegerv(gl.VERTEX_ARRAY_BINDING, &prev_vao)
+	gl.GetIntegerv(gl.ARRAY_BUFFER_BINDING, &prev_vbo)
+	gl.BindVertexArray(r.proxy_vao)
+	gl.BindBuffer(gl.ARRAY_BUFFER, r.proxy_vbo)
+	gl.BufferData(gl.ARRAY_BUFFER, size_of(r.proxy), nil, gl.DYNAMIC_DRAW)
+	gl.VertexAttribPointer(u32(attrib), 3, gl.FLOAT, false, 0, 0)
+	gl.EnableVertexAttribArray(u32(attrib))
+	gl.BindVertexArray(u32(prev_vao))
+	gl.BindBuffer(gl.ARRAY_BUFFER, u32(prev_vbo))
 
 	// Our own texture through vendor:OpenGL, not rlLoadTexture: texelFetch needs a complete texture, so no mipmaps
 	// and NEAREST filtering, set here rather than left to raylib's defaults.
@@ -293,8 +388,17 @@ modern_destroy :: proc(r: ^Modern_Renderer) {
 	if r.empty_vao != 0 {
 		gl.DeleteVertexArrays(1, &r.empty_vao)
 	}
+	if r.proxy_vao != 0 {
+		gl.DeleteVertexArrays(1, &r.proxy_vao)
+	}
+	if r.proxy_vbo != 0 {
+		gl.DeleteBuffers(1, &r.proxy_vbo)
+	}
 	if r.bg_shader.id != 0 {
 		rl.UnloadShader(r.bg_shader)
+	}
+	if r.body_shader.id != 0 {
+		rl.UnloadShader(r.body_shader)
 	}
 	r^ = {}
 }
@@ -307,9 +411,9 @@ v3_to_f32 :: proc(v: core.V3) -> [3]f32 {
 // Gl_Saved_State is the GL state modern_draw_scene changes and restores, so raylib's 2D overlays drawn later work.
 @(private = "file")
 Gl_Saved_State :: struct {
-	culling, depth_test, alpha_to_coverage: bool,
-	depth_mask:                             bool,
-	depth_func, texture, vao:               i32,
+	culling, depth_test, alpha_to_coverage, blend:            bool,
+	depth_mask:                                               bool,
+	depth_func, cull_face, active_texture, texture, vao, vbo: i32,
 }
 
 @(private = "file")
@@ -317,10 +421,15 @@ gl_save_state :: proc() -> (s: Gl_Saved_State) {
 	s.culling = gl.IsEnabled(gl.CULL_FACE)
 	s.depth_test = gl.IsEnabled(gl.DEPTH_TEST)
 	s.alpha_to_coverage = gl.IsEnabled(gl.SAMPLE_ALPHA_TO_COVERAGE)
+	s.blend = gl.IsEnabled(gl.BLEND)
 	gl.GetBooleanv(gl.DEPTH_WRITEMASK, &s.depth_mask)
 	gl.GetIntegerv(gl.DEPTH_FUNC, &s.depth_func)
+	gl.GetIntegerv(gl.CULL_FACE_MODE, &s.cull_face)
+	gl.GetIntegerv(gl.ACTIVE_TEXTURE, &s.active_texture)
+	gl.ActiveTexture(gl.TEXTURE0 + DATA_TEXTURE_UNIT) // `texture` is the data texture unit's binding
 	gl.GetIntegerv(gl.TEXTURE_BINDING_2D, &s.texture)
 	gl.GetIntegerv(gl.VERTEX_ARRAY_BINDING, &s.vao)
+	gl.GetIntegerv(gl.ARRAY_BUFFER_BINDING, &s.vbo)
 	return
 }
 
@@ -338,17 +447,23 @@ gl_restore_state :: proc(s: Gl_Saved_State) {
 	gl_set(gl.CULL_FACE, s.culling)
 	gl_set(gl.DEPTH_TEST, s.depth_test)
 	gl_set(gl.SAMPLE_ALPHA_TO_COVERAGE, s.alpha_to_coverage)
+	gl_set(gl.BLEND, s.blend)
 	gl.DepthMask(s.depth_mask)
 	gl.DepthFunc(u32(s.depth_func))
+	gl.CullFace(u32(s.cull_face))
 	gl.BindTexture(gl.TEXTURE_2D, u32(s.texture))
+	gl.ActiveTexture(u32(s.active_texture))
 	gl.BindVertexArray(u32(s.vao))
+	gl.BindBuffer(gl.ARRAY_BUFFER, u32(s.vbo))
 }
 
-// modern_draw_scene draws `pos` in the modern look with `theme`: pass 1, the gradient background (no depth), after
-// rebuilding the SDF scene and uploading it to the data texture. `cam`/`aspect` place the bodies and `aa` turns on
-// alpha-to-coverage edges (window with MSAA; off for offscreen images, ADR 0008 d8): both are for the body pass.
-// Call between `BeginDrawing`/`EndDrawing` or `BeginTextureMode`/`EndTextureMode`; raylib's batch is flushed first
-// and the GL state it changes (culling, depth test/func/mask, alpha-to-coverage, texture and VAO bindings) restored.
+// modern_draw_scene draws `pos` in the modern look with `theme`, seen by `cam` with `aspect`, after rebuilding the SDF
+// scene and uploading it to the data texture: pass 1, the gradient background (no depth), then pass 4, each player's
+// proxy box (back faces only, depth test `GL_LESS` and write on; the fragment writes the hit's depth). `aa` will turn
+// on alpha-to-coverage edges (window with MSAA; ADR 0008 d8) and is ignored for now: a miss is always discarded, the
+// offscreen rule. Call between `BeginDrawing`/`EndDrawing` or `BeginTextureMode`/`EndTextureMode`; raylib's batch is
+// flushed first and the GL state it changes (culling and cull face, depth test/func/mask, alpha-to-coverage, active
+// texture, texture, VAO and array-buffer bindings) restored.
 modern_draw_scene :: proc(
 	r: ^Modern_Renderer,
 	pos: core.Position,
@@ -400,5 +515,147 @@ modern_draw_scene :: proc(
 	gl.BindVertexArray(r.empty_vao)
 	gl.DrawArrays(gl.TRIANGLES, 0, FULLSCREEN_TRIANGLE_VERTICES)
 	rlgl.DisableShader()
+
+	// Pass 4: opaque players, each its own proxy box and SDF (the players never blend).
+	boxes: [core.PLAYER_COUNT]Aabb
+	for &box, p in boxes {
+		box = sdf_player_bounds(r.scene, p)
+		proxy_box_vertices(box, r.proxy[p * PROXY_BOX_VERTICES:][:PROXY_BOX_VERTICES])
+	}
+	gl.BindBuffer(gl.ARRAY_BUFFER, r.proxy_vbo)
+	gl.BufferSubData(gl.ARRAY_BUFFER, 0, size_of(r.proxy), &r.proxy[0])
+	gl.Enable(gl.DEPTH_TEST)
+	gl.DepthFunc(gl.LESS)
+	gl.Enable(gl.CULL_FACE)
+	gl.CullFace(gl.FRONT) // with raylib's glFrontFace(GL_CCW), which it never changes: proxy_box_vertices is CCW outward
+	gl.Disable(gl.BLEND) // opaque players: raylib leaves alpha blending on
+	gl.BindTexture(gl.TEXTURE_2D, r.data_texture) // unit 0 (gl_save_state)
+
+	rig := light_rig(cam)
+	mvp := mat_mul(projection(cam, aspect), model_view(cam))
+	vec3s := [?]struct {
+		u: Body_Uniform,
+		v: core.V3,
+	} {
+		{.Eye, camera_eye(cam)},
+		{.Forward, camera_forward(cam)},
+		{.Key_Dir, rig.key},
+		{.Fill_Dir, rig.fill},
+		{.Rim_Dir, rig.rim},
+	}
+	strength := [4]f32{f32(theme.key), f32(theme.fill), f32(theme.rim), f32(theme.ambient)}
+	unit: c.int = DATA_TEXTURE_UNIT
+	rlgl.EnableShader(r.body_shader.id)
+	rlgl.SetUniformMatrix(r.loc_body[.Mvp], to_raylib(mvp))
+	rlgl.SetUniform(r.loc_body[.Data], &unit, c.int(rl.ShaderUniformDataType.INT), 1)
+	for e in vec3s {
+		v := v3_to_f32(e.v)
+		rlgl.SetUniform(r.loc_body[e.u], &v, c.int(rl.ShaderUniformDataType.VEC3), 1)
+	}
+	rlgl.SetUniform(
+		r.loc_body[.Light_Strength],
+		&strength,
+		c.int(rl.ShaderUniformDataType.VEC4),
+		1,
+	)
+	gl.BindVertexArray(r.proxy_vao)
+	for box, p in boxes {
+		lo, hi := v3_to_f32(box.min), v3_to_f32(box.max)
+		player := c.int(p)
+		rlgl.SetUniform(r.loc_body[.Player], &player, c.int(rl.ShaderUniformDataType.INT), 1)
+		rlgl.SetUniform(r.loc_body[.Box_Min], &lo, c.int(rl.ShaderUniformDataType.VEC3), 1)
+		rlgl.SetUniform(r.loc_body[.Box_Max], &hi, c.int(rl.ShaderUniformDataType.VEC3), 1)
+		gl.DrawArrays(gl.TRIANGLES, i32(p * PROXY_BOX_VERTICES), PROXY_BOX_VERTICES)
+	}
+	rlgl.DisableShader()
 	return .None
+}
+
+// PROXY_BOX_VERTICES: a player's proxy box as a triangle list, 6 faces × 2 triangles × 3 vertices.
+@(private)
+PROXY_BOX_VERTICES :: 36
+
+// PROXY_BOX_FACES lists each face's corners in CCW order seen from outside (GL's default front face), a corner
+// index having bit `axis` set when it takes `box.max[axis]`. Front-face culling then rasterises the back faces only.
+@(private, rodata)
+PROXY_BOX_FACES := [6][4]int {
+	{0, 4, 6, 2}, // −x
+	{1, 3, 7, 5}, // +x
+	{0, 1, 5, 4}, // −y
+	{2, 6, 7, 3}, // +y
+	{0, 2, 3, 1}, // −z
+	{4, 5, 7, 6}, // +z
+}
+
+// proxy_box_vertices writes `box` as PROXY_BOX_VERTICES vertices to `out`: each face as the triangles (a, b, c) and
+// (a, c, d) of its PROXY_BOX_FACES quad.
+@(private)
+proxy_box_vertices :: proc(box: Aabb, out: [][3]f32) {
+	assert(len(out) == PROXY_BOX_VERTICES, "proxy_box_vertices: size")
+	corner :: proc(box: Aabb, i: int) -> [3]f32 {
+		v: [3]f32
+		for axis in 0 ..< 3 {
+			v[axis] = f32(i & (1 << uint(axis)) != 0 ? box.max[axis] : box.min[axis])
+		}
+		return v
+	}
+	n := 0
+	for q in PROXY_BOX_FACES {
+		for k in ([6]int{0, 1, 2, 0, 2, 3}) {
+			out[n] = corner(box, q[k])
+			n += 1
+		}
+	}
+}
+
+// ray_box_entry is the slab test of the ray `origin + t·dir` against `box`: the parameters where it enters and leaves,
+// and whether it meets the box ahead of the origin (`t_exit ≥ max(t_enter, 0)`). A component of `dir` that is 0 is
+// parallel to that slab: inside it the slab does not limit `t`, outside it the ray misses. modern_body.fs does the same.
+@(private)
+ray_box_entry :: proc(origin, dir: core.V3, box: Aabb) -> (t_enter, t_exit: f64, hit: bool) {
+	t_enter, t_exit = -SDF_FAR, SDF_FAR
+	for axis in 0 ..< 3 {
+		if dir[axis] == 0 {
+			if origin[axis] < box.min[axis] || origin[axis] > box.max[axis] {
+				return 0, 0, false
+			}
+			continue
+		}
+		a := (box.min[axis] - origin[axis]) / dir[axis]
+		b := (box.max[axis] - origin[axis]) / dir[axis]
+		t_enter = max(t_enter, min(a, b))
+		t_exit = min(t_exit, max(a, b))
+	}
+	return t_enter, t_exit, t_exit >= max(t_enter, 0)
+}
+
+// camera_eye is the camera's position in world space: the point `model_view` maps to the view origin,
+// `offset + view_to_world·(0, 0, distance)`.
+@(private)
+camera_eye :: proc(cam: Camera) -> core.V3 {
+	return cam.offset + rotate_dir(view_to_world(cam), {0, 0, cam.orientation.z})
+}
+
+// camera_forward is the unit view direction in world space (view-space −z).
+@(private)
+camera_forward :: proc(cam: Camera) -> core.V3 {
+	return rotate_dir(view_to_world(cam), {0, 0, -1})
+}
+
+// march_start is where a ray along the unit `dir` starts marching: the box entry `t_enter`, or the near plane when that
+// is farther (a camera inside the box), the near plane being `CAMERA_NEAR / (dir·forward)` along the ray. Needs
+// `dir·forward > 0`, true for any ray through a rasterised fragment.
+@(private)
+march_start :: proc(t_enter: f64, dir, forward: core.V3) -> f64 {
+	cos_angle := dir.x * forward.x + dir.y * forward.y + dir.z * forward.z
+	return max(t_enter, core.CAMERA_NEAR / cos_angle)
+}
+
+// frag_depth is the window depth modern_body.fs writes for the world point `p`: `(ndc.z + 1) / 2` with `mvp` the
+// scene's projection × model-view, as GL computes it for the rasterised mat under the default depth range [0, 1].
+@(private)
+frag_depth :: proc(mvp: M, p: core.V3) -> f64 {
+	z := mvp[2] * p.x + mvp[6] * p.y + mvp[10] * p.z + mvp[14]
+	w := mvp[3] * p.x + mvp[7] * p.y + mvp[11] * p.z + mvp[15]
+	return (z / w + 1) / 2
 }
