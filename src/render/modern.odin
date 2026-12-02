@@ -10,9 +10,9 @@ import gl "vendor:OpenGL"
 import rl "vendor:raylib"
 import "vendor:raylib/rlgl"
 
-// Modern render path (ADR 0008; phase 4 spec, `modern.odin`): pass 1 (gradient background) and pass 4 (opaque
-// players: each player's proxy box raymarching its SDF from the per-frame data texture), with alpha-to-coverage edges
-// when `aa` is on (ADR 0008 d8). The mat, shadows and AO are #237's.
+// Modern render path (ADR 0008; phase 4 spec, `modern.odin`): pass 1 (gradient background), pass 3 (the procedural
+// tatami) and pass 4 (opaque players: each player's proxy box raymarching its SDF from the per-frame data texture),
+// with alpha-to-coverage edges when `aa` is on (ADR 0008 d8). Shadows (pass 2) and AO are #237's next PRs.
 
 // Render_Style picks the render path: `.Reference` = the original's look (reference.odin), `.Modern` = this file.
 Render_Style :: enum {
@@ -24,6 +24,10 @@ Render_Style :: enum {
 MODERN_BG_VS :: #load("shaders/modern_bg.vs", string)
 @(private)
 MODERN_BG_FS :: #load("shaders/modern_bg.fs", string)
+@(private)
+MODERN_MAT_VS :: #load("shaders/modern_mat.vs", string)
+@(private)
+MODERN_MAT_FS :: #load("shaders/modern_mat.fs", string)
 @(private)
 MODERN_BODY_VS :: #load("shaders/modern_body.vs", string)
 @(private)
@@ -69,6 +73,47 @@ BODY_UNIFORM_NAMES := [Body_Uniform]cstring {
 	.Aa             = "aa",
 	.Pixel_Scale    = "pixelScale",
 }
+
+// Mat_Uniform names modern_mat's uniforms; MAT_UNIFORM_NAMES are their GLSL names (test_modern_shader_names_match).
+@(private)
+Mat_Uniform :: enum {
+	Mvp,
+	Key_Dir,
+	Light_Strength,
+	Mat,
+	Seam,
+	Background_Top,
+	Background_Bottom,
+	Viewport_Rows,
+}
+
+@(private, rodata)
+MAT_UNIFORM_NAMES := [Mat_Uniform]cstring {
+	.Mvp               = "mvp",
+	.Key_Dir           = "keyDir",
+	.Light_Strength    = "lightStrength",
+	.Mat               = "matColor",
+	.Seam              = "seamColor",
+	.Background_Top    = UNIFORM_BACKGROUND_TOP,
+	.Background_Bottom = UNIFORM_BACKGROUND_BOTTOM,
+	.Viewport_Rows     = "viewportRows",
+}
+
+// The mat (pass 3, metres): a finite square of half-size MAT_HALF_SIZE centred on the origin (it does not follow the
+// players), so its full-strength part (MAT_HALF_SIZE − MAT_EDGE_FALLOFF) covers the original's grid (±GRID_SIZE),
+// where the DB's positions stand, and MAT_EDGE_FALLOFF fades it into the background. Tiles are a judo tatami's
+// TATAMI_TILE_L × TATAMI_TILE_W, the long side along x, laid in rows offset by half a tile as tatami are laid (a plain
+// grid reads as a floor grid, and the offset breaks the long lines across the mat); TATAMI_SEAM_WIDTH is a seam's
+// full width.
+MAT_HALF_SIZE :: 4.0
+MAT_EDGE_FALLOFF :: 1.5
+TATAMI_TILE_L :: 2.0
+TATAMI_TILE_W :: 1.0
+TATAMI_SEAM_WIDTH :: 0.015
+
+// MAT_VERTICES: the mat is two triangles from gl_VertexID (modern_mat.vs).
+@(private)
+MAT_VERTICES :: 6
 
 // MAX_STEPS is the march's step limit: a ray that has not converged by then is a miss (no speckles). HIT_EPS (m) is
 // the distance that counts as a hit. NORMAL_EPS (m) is the offset of the tetrahedron gradient that gives the normal.
@@ -130,6 +175,11 @@ MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"NORMAL_EPS", NORMAL_EPS, false},
 	{"RIM_POWER", RIM_POWER, false},
 	{"CAMERA_NEAR", core.CAMERA_NEAR, false},
+	{"MAT_HALF_SIZE", MAT_HALF_SIZE, false},
+	{"MAT_EDGE_FALLOFF", MAT_EDGE_FALLOFF, false},
+	{"TATAMI_TILE_L", TATAMI_TILE_L, false},
+	{"TATAMI_TILE_W", TATAMI_TILE_W, false},
+	{"TATAMI_SEAM_WIDTH", TATAMI_SEAM_WIDTH, false},
 }
 
 // glsl_define_value writes `d.value` as GLSL source into `buf`: an int, or the shortest f64 round-trip text with a
@@ -196,6 +246,8 @@ Modern_Renderer :: struct {
 	bg_shader:     rl.Shader,
 	loc_bg_top:    c.int,
 	loc_bg_bottom: c.int,
+	mat_shader:    rl.Shader,
+	loc_mat:       [Mat_Uniform]c.int,
 	body_shader:   rl.Shader,
 	loc_body:      [Body_Uniform]c.int,
 	empty_vao:     u32, // core profile needs a bound VAO even for a draw without attributes
@@ -315,6 +367,19 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 		return .Shader_Interface
 	}
 
+	r.mat_shader, err = modern_load_shader(MODERN_MAT_VS, MODERN_MAT_FS, allocator)
+	if err != .None {
+		modern_destroy(r)
+		return err
+	}
+	for name, u in MAT_UNIFORM_NAMES {
+		r.loc_mat[u] = rl.GetShaderLocation(r.mat_shader, name)
+		if r.loc_mat[u] < 0 {
+			modern_destroy(r)
+			return .Shader_Interface
+		}
+	}
+
 	r.body_shader, err = modern_load_shader(MODERN_BODY_VS, MODERN_BODY_FS, allocator)
 	if err != .None {
 		modern_destroy(r)
@@ -403,6 +468,9 @@ modern_destroy :: proc(r: ^Modern_Renderer) {
 	if r.bg_shader.id != 0 {
 		rl.UnloadShader(r.bg_shader)
 	}
+	if r.mat_shader.id != 0 {
+		rl.UnloadShader(r.mat_shader)
+	}
 	if r.body_shader.id != 0 {
 		rl.UnloadShader(r.body_shader)
 	}
@@ -467,8 +535,8 @@ gl_restore_state :: proc(s: Gl_Saved_State) {
 }
 
 // modern_draw_scene draws `pos` in the modern look with `theme`, seen by `cam` with `aspect`, after rebuilding the SDF
-// scene and uploading it to the data texture: pass 1, the gradient background (no depth), then pass 4, each player's
-// proxy box (back faces only, depth test `GL_LESS` and write on, blending off; the fragment writes the hit's depth).
+// scene and uploading it to the data texture: pass 1, the gradient background (no depth), pass 3, the mat (culling
+// off, depth test `GL_LESS` and write on, the same `mvp` as the bodies), then pass 4, each player's proxy box (back faces only, depth test `GL_LESS` and write on, blending off; the fragment writes the hit's depth).
 // `aa` on (a window with MSAA; ADR 0008 d8) = alpha-to-coverage on and a near miss within one pixel footprint writes
 // its coverage (`aa_coverage`), the boxes grown by `proxy_aa_margin`; `aa` off (offscreen) = every miss discarded.
 // Call between `BeginDrawing`/`EndDrawing` or `BeginTextureMode`/`EndTextureMode`; raylib's batch is flushed first and
@@ -527,12 +595,41 @@ modern_draw_scene :: proc(
 	gl.DrawArrays(gl.TRIANGLES, 0, FULLSCREEN_TRIANGLE_VERTICES)
 	rlgl.DisableShader()
 
-	// Pass 4: opaque players, each its own proxy box and SDF (the players never blend).
 	viewport: [4]i32
 	gl.GetIntegerv(gl.VIEWPORT, &viewport[0])
 	if viewport[3] <= 0 {
 		return .None // no pixel footprint (pixel_footprint_scale would be +Inf): nothing to raster anyway
 	}
+	rig := light_rig(cam)
+	mvp := mat_mul(projection(cam, aspect), model_view(cam))
+	strength := [4]f32{f32(theme.key), f32(theme.fill), f32(theme.rim), f32(theme.ambient)}
+
+	// Pass 3: the mat. Depth on, so the bodies (whose gl_FragDepth uses the same mvp) sink into it where they cross
+	// y = 0; its edge fades into pass 1's colour at the same row (viewportRows).
+	gl.Enable(gl.DEPTH_TEST)
+	gl.DepthFunc(gl.LESS)
+	rows := [2]f32{f32(viewport[1]), f32(viewport[3])}
+	key := v3_to_f32(rig.key)
+	mat_colour := v3_to_f32(theme.mat)
+	seam_colour := v3_to_f32(theme.mat_seam)
+	rlgl.EnableShader(r.mat_shader.id)
+	rlgl.SetUniformMatrix(r.loc_mat[.Mvp], to_raylib(mvp))
+	rlgl.SetUniform(r.loc_mat[.Key_Dir], &key, c.int(rl.ShaderUniformDataType.VEC3), 1)
+	rlgl.SetUniform(r.loc_mat[.Light_Strength], &strength, c.int(rl.ShaderUniformDataType.VEC4), 1)
+	rlgl.SetUniform(r.loc_mat[.Mat], &mat_colour, c.int(rl.ShaderUniformDataType.VEC3), 1)
+	rlgl.SetUniform(r.loc_mat[.Seam], &seam_colour, c.int(rl.ShaderUniformDataType.VEC3), 1)
+	rlgl.SetUniform(r.loc_mat[.Background_Top], &top, c.int(rl.ShaderUniformDataType.VEC3), 1)
+	rlgl.SetUniform(
+		r.loc_mat[.Background_Bottom],
+		&bottom,
+		c.int(rl.ShaderUniformDataType.VEC3),
+		1,
+	)
+	rlgl.SetUniform(r.loc_mat[.Viewport_Rows], &rows, c.int(rl.ShaderUniformDataType.VEC2), 1)
+	gl.DrawArrays(gl.TRIANGLES, 0, MAT_VERTICES) // still the empty VAO of pass 1
+	rlgl.DisableShader()
+
+	// Pass 4: opaque players, each its own proxy box and SDF (the players never blend).
 	pixel_scale := pixel_footprint_scale(cam.fov, f64(viewport[3]))
 	eye := camera_eye(cam)
 	boxes: [core.PLAYER_COUNT]Aabb
@@ -547,8 +644,6 @@ modern_draw_scene :: proc(
 	}
 	gl.BindBuffer(gl.ARRAY_BUFFER, r.proxy_vbo)
 	gl.BufferSubData(gl.ARRAY_BUFFER, 0, size_of(r.proxy), &r.proxy[0])
-	gl.Enable(gl.DEPTH_TEST)
-	gl.DepthFunc(gl.LESS)
 	gl.Enable(gl.CULL_FACE)
 	gl.CullFace(gl.FRONT) // with raylib's glFrontFace(GL_CCW), which it never changes: proxy_box_vertices is CCW outward
 	gl.Disable(gl.BLEND) // opaque players: raylib leaves alpha blending on
@@ -558,8 +653,6 @@ modern_draw_scene :: proc(
 	gl.ColorMask(true, true, true, false)
 	gl.BindTexture(gl.TEXTURE_2D, r.data_texture) // DATA_TEXTURE_UNIT, made active by gl_save_state
 
-	rig := light_rig(cam)
-	mvp := mat_mul(projection(cam, aspect), model_view(cam))
 	vec3s := [?]struct {
 		u: Body_Uniform,
 		v: core.V3,
@@ -570,7 +663,6 @@ modern_draw_scene :: proc(
 		{.Fill_Dir, rig.fill},
 		{.Rim_Dir, rig.rim},
 	}
-	strength := [4]f32{f32(theme.key), f32(theme.fill), f32(theme.rim), f32(theme.ambient)}
 	unit: c.int = DATA_TEXTURE_UNIT
 	aa_on := c.int(aa ? 1 : 0)
 	scale := f32(pixel_scale)
@@ -724,4 +816,29 @@ proxy_aa_margin :: proc(box: Aabb, eye: core.V3, pixel_scale: f64) -> f64 {
 		far += d * d
 	}
 	return math.sqrt(far) * pixel_scale
+}
+
+// mat_seam_distance is modern_mat.fs's `seamDistance`: the distance from the ground point (x, z) to the nearest seam
+// across x (a tile end of its row) and across z (a row border). Row `floor(z / TATAMI_TILE_W)` is shifted by half a
+// tile when odd (GLSL `mod`, never negative, so row −1 is odd).
+@(private)
+mat_seam_distance :: proc(x, z: f64) -> [2]f64 {
+	row := math.floor(z / TATAMI_TILE_W)
+	odd := row - 2 * math.floor(row / 2)
+	local := [2]f64{x + odd * TATAMI_TILE_L / 2, z}
+	period := [2]f64{TATAMI_TILE_L, TATAMI_TILE_W}
+	d: [2]f64
+	for axis in 0 ..< 2 {
+		d[axis] = abs(local[axis] - period[axis] * math.floor(local[axis] / period[axis] + 0.5))
+	}
+	return d
+}
+
+// mat_edge_fade is modern_mat.fs's edge falloff: how much of the mat shows at the ground point (x, z), from 1 inside
+// `MAT_HALF_SIZE − MAT_EDGE_FALLOFF` to 0 at the border (GLSL smoothstep of the distance to the nearer border).
+@(private)
+mat_edge_fade :: proc(x, z: f64) -> f64 {
+	edge := MAT_HALF_SIZE - max(abs(x), abs(z))
+	u := clamp(edge / MAT_EDGE_FALLOFF, 0, 1)
+	return u * u * (3 - 2 * u)
 }

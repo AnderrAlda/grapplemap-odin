@@ -24,7 +24,14 @@ define_value :: proc(src, name: string) -> (string, bool) {
 
 // MODERN_SOURCES are every GLSL source of the modern path.
 @(private = "file", rodata)
-MODERN_SOURCES := [?]string{MODERN_BG_VS, MODERN_BG_FS, MODERN_BODY_VS, MODERN_BODY_FS}
+MODERN_SOURCES := [?]string {
+	MODERN_BG_VS,
+	MODERN_BG_FS,
+	MODERN_MAT_VS,
+	MODERN_MAT_FS,
+	MODERN_BODY_VS,
+	MODERN_BODY_FS,
+}
 
 @(test)
 test_modern_shader_source :: proc(t: ^testing.T) {
@@ -193,18 +200,24 @@ test_structural_literals_skip_only_structural :: proc(t: ^testing.T) {
 	testing.expect(t, is_structural_literal("2"))
 	testing.expect(t, !is_structural_literal("3")) // SDF_TEXEL_COLOR_TAG, SDF_TEXEL_POINTS, SDF_GROUP_COUNT stay grepped
 	testing.expect(t, !is_structural_literal("27"))
-	// The only float define the grep skips today is RIM_POWER; any other float must stay grepped.
+	// The only float defines the grep skips today are RIM_POWER and the tatami's 1 m × 2 m tile (#237); any other
+	// float must stay grepped.
+	escaping := [?]string{"RIM_POWER", "TATAMI_TILE_W", "TATAMI_TILE_L"}
 	buf: [64]u8
 	skipped_floats := 0
 	for d in MODERN_GLSL_DEFINES {
 		if d.is_int {continue}
 		text := glsl_define_value(buf[:], d)
 		if is_structural_literal(text) {
-			testing.expectf(t, d.name == "RIM_POWER", "%s (%s) escapes the grep", d.name, text)
+			known := false
+			for name in escaping {
+				known ||= d.name == name
+			}
+			testing.expectf(t, known, "%s (%s) escapes the grep", d.name, text)
 			skipped_floats += 1
 		}
 	}
-	testing.expect_value(t, skipped_floats, 1)
+	testing.expect_value(t, skipped_floats, len(escaping))
 }
 
 @(test)
@@ -263,6 +276,82 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 		),
 	)
 	free_all(context.temp_allocator)
+	// Every mat uniform is declared in one of the mat shaders; the quad comes from gl_VertexID (no attributes).
+	mat := strings.concatenate({MODERN_MAT_VS, MODERN_MAT_FS}, context.temp_allocator)
+	for name in MAT_UNIFORM_NAMES {
+		found := false
+		for decl in ([]string{"vec2", "vec3", "vec4", "mat4"}) {
+			want := strings.concatenate(
+				{"uniform ", decl, " ", string(name), ";"},
+				context.temp_allocator,
+			)
+			found ||= strings.contains(mat, want)
+		}
+		testing.expectf(t, found, "mat shaders lack uniform %s", name)
+	}
+	testing.expect(t, strings.contains(MODERN_MAT_VS, "gl_VertexID"))
+	testing.expect(t, !strings.contains(MODERN_MAT_VS, "\nin "))
+	free_all(context.temp_allocator)
+}
+
+@(test)
+test_mat_seam_distance :: proc(t: ^testing.T) {
+	// Row 0 (0 ≤ z < W): tile ends at x = k·L; row 1 is shifted by L/2; z seams at the row borders.
+	L, W :: TATAMI_TILE_L, TATAMI_TILE_W
+	Case :: struct {
+		x, z: f64,
+		want: [2]f64,
+	}
+	cases := [?]Case {
+		{0, W / 2, {0, W / 2}}, // row 0, on a tile end, mid-row
+		{L / 2, W / 2, {L / 2, W / 2}}, // row 0, tile centre: as far from seams as it gets
+		{L, W / 4, {0, W / 4}}, // the next tile end, near the row's lower border
+		{0, 3 * W / 2, {L / 2, W / 2}}, // row 1: shifted, so x = 0 is a tile centre
+		{L / 2, 3 * W / 2, {0, W / 2}}, // row 1: its tile end
+		{L / 2, -W / 2, {0, W / 2}}, // row −1 is odd too (GLSL mod is never negative)
+		{-L / 2, -3 * W / 2, {L / 2, W / 2}}, // row −2 is even
+	}
+	for c in cases {
+		got := mat_seam_distance(c.x, c.z)
+		for axis in 0 ..< 2 {
+			testing.expectf(
+				t,
+				abs(got[axis] - c.want[axis]) < 1e-12,
+				"(%v, %v): %v, want %v",
+				c.x,
+				c.z,
+				got,
+				c.want,
+			)
+		}
+	}
+}
+
+@(test)
+test_mat_edge_fade :: proc(t: ^testing.T) {
+	// Full mat inside MAT_HALF_SIZE − MAT_EDGE_FALLOFF, nothing at the border, monotone in between.
+	inner :: MAT_HALF_SIZE - MAT_EDGE_FALLOFF
+	testing.expect_value(t, mat_edge_fade(0, 0), 1)
+	testing.expect_value(t, mat_edge_fade(inner, -inner), 1)
+	testing.expect_value(t, mat_edge_fade(MAT_HALF_SIZE, 0), 0)
+	testing.expect_value(t, mat_edge_fade(0, -MAT_HALF_SIZE), 0)
+	testing.expect_value(t, mat_edge_fade(inner + MAT_EDGE_FALLOFF / 2, 0), 0.5)
+	prev := 1.0
+	for i in 0 ..= 10 {
+		f := mat_edge_fade(inner + MAT_EDGE_FALLOFF * f64(i) / 10, 0)
+		testing.expect(t, f <= prev && f >= 0)
+		prev = f
+	}
+	// The corner takes the nearer border (Chebyshev distance), not the diagonal.
+	testing.expect_value(t, mat_edge_fade(MAT_HALF_SIZE, 0.1), 0)
+}
+
+@(test)
+test_mat_covers_reference_grid :: proc(t: ^testing.T) {
+	// The full-strength mat covers at least the original's grid (±GRID_SIZE m), where the DB's positions stand.
+	testing.expect(t, MAT_EDGE_FALLOFF > 0)
+	testing.expect(t, MAT_HALF_SIZE - MAT_EDGE_FALLOFF >= GRID_SIZE)
+	testing.expect(t, TATAMI_SEAM_WIDTH > 0 && TATAMI_SEAM_WIDTH < TATAMI_TILE_W)
 }
 
 @(test)
