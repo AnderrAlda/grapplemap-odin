@@ -81,6 +81,10 @@ PR 1: `src/render/modern.odin`, `src/render/modern_test.odin`, `src/render/shade
 `src/image_cli.odin`, `src/render/CLAUDE.md`, `CLAUDE.md`, `changelog.d/235-…-1.md`, this plan.
 PR 2: `src/render/modern.odin`, `src/render/modern_test.odin`, `src/render/shaders/modern_body.{vs,fs}`,
 `src/render/CLAUDE.md`, `changelog.d/235-…-2.md`.
+PR 3 (AA, split out of PR 2 by size): `src/render/modern.odin`, `src/render/modern_test.odin`,
+`src/render/shaders/modern_body.fs`, `src/render/CLAUDE.md`, `changelog.d/235-…-3.md`. The proxy margin is computed
+(`proxy_aa_margin`: one pixel footprint at the box's farthest corner from the eye), not a fixed `PROXY_AA_MARGIN`:
+a constant would hold for one viewport size and distance only.
 Not touched: `src/core/`, `reference.odin`, `render_image`, `tests/golden*`, `src/viewer_app.odin`, `src/ui/`,
 `build.sh`, `.github/`, `reference/`.
 

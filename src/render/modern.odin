@@ -2,6 +2,7 @@ package render
 
 import "app:core"
 import "core:c"
+import "core:math"
 import "core:mem"
 import "core:strconv"
 import "core:strings"
@@ -10,8 +11,8 @@ import rl "vendor:raylib"
 import "vendor:raylib/rlgl"
 
 // Modern render path (ADR 0008; phase 4 spec, `modern.odin`): pass 1 (gradient background) and pass 4 (opaque
-// players: each player's proxy box raymarching its SDF from the per-frame data texture). The mat, shadows and AO are
-// #237's; edge antialiasing (alpha-to-coverage) is not wired yet, so a miss is always discarded.
+// players: each player's proxy box raymarching its SDF from the per-frame data texture), with alpha-to-coverage edges
+// when `aa` is on (ADR 0008 d8). The mat, shadows and AO are #237's.
 
 // Render_Style picks the render path: `.Reference` = the original's look (reference.odin), `.Modern` = this file.
 Render_Style :: enum {
@@ -48,6 +49,8 @@ Body_Uniform :: enum {
 	Fill_Dir,
 	Rim_Dir,
 	Light_Strength,
+	Aa,
+	Pixel_Scale,
 }
 
 @(private, rodata)
@@ -63,6 +66,8 @@ BODY_UNIFORM_NAMES := [Body_Uniform]cstring {
 	.Fill_Dir       = "fillDir",
 	.Rim_Dir        = "rimDir",
 	.Light_Strength = "lightStrength",
+	.Aa             = "aa",
+	.Pixel_Scale    = "pixelScale",
 }
 
 // MAX_STEPS is the march's step limit: a ray that has not converged by then is a miss (no speckles). HIT_EPS (m) is
@@ -76,7 +81,7 @@ HIT_EPS :: 0.0005
 @(private)
 NORMAL_EPS :: 0.0005
 @(private)
-RIM_POWER :: 2.5
+RIM_POWER :: 3.0
 
 // The data texture holds `sdf_pack`'s output: one row per primitive slot (both players), one RGBA32F texel per packed
 // texel, so texel (x, y) is texel `y·SDF_TEXELS_PER_PRIM + x` of `sdf_pack`'s layout.
@@ -279,6 +284,7 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 		rawptr(gl.impl_GetIntegerv),
 		rawptr(gl.impl_GetBooleanv),
 		rawptr(gl.impl_DepthMask),
+		rawptr(gl.impl_ColorMask),
 		rawptr(gl.impl_DepthFunc),
 		rawptr(gl.impl_Clear),
 		rawptr(gl.impl_CullFace),
@@ -413,6 +419,7 @@ v3_to_f32 :: proc(v: core.V3) -> [3]f32 {
 Gl_Saved_State :: struct {
 	culling, depth_test, alpha_to_coverage, blend:            bool,
 	depth_mask:                                               bool,
+	color_mask:                                               [4]bool,
 	depth_func, cull_face, active_texture, texture, vao, vbo: i32,
 }
 
@@ -423,6 +430,7 @@ gl_save_state :: proc() -> (s: Gl_Saved_State) {
 	s.alpha_to_coverage = gl.IsEnabled(gl.SAMPLE_ALPHA_TO_COVERAGE)
 	s.blend = gl.IsEnabled(gl.BLEND)
 	gl.GetBooleanv(gl.DEPTH_WRITEMASK, &s.depth_mask)
+	gl.GetBooleanv(gl.COLOR_WRITEMASK, &s.color_mask[0])
 	gl.GetIntegerv(gl.DEPTH_FUNC, &s.depth_func)
 	gl.GetIntegerv(gl.CULL_FACE_MODE, &s.cull_face)
 	gl.GetIntegerv(gl.ACTIVE_TEXTURE, &s.active_texture)
@@ -449,6 +457,7 @@ gl_restore_state :: proc(s: Gl_Saved_State) {
 	gl_set(gl.SAMPLE_ALPHA_TO_COVERAGE, s.alpha_to_coverage)
 	gl_set(gl.BLEND, s.blend)
 	gl.DepthMask(s.depth_mask)
+	gl.ColorMask(s.color_mask[0], s.color_mask[1], s.color_mask[2], s.color_mask[3])
 	gl.DepthFunc(u32(s.depth_func))
 	gl.CullFace(u32(s.cull_face))
 	gl.BindTexture(gl.TEXTURE_2D, u32(s.texture))
@@ -459,11 +468,13 @@ gl_restore_state :: proc(s: Gl_Saved_State) {
 
 // modern_draw_scene draws `pos` in the modern look with `theme`, seen by `cam` with `aspect`, after rebuilding the SDF
 // scene and uploading it to the data texture: pass 1, the gradient background (no depth), then pass 4, each player's
-// proxy box (back faces only, depth test `GL_LESS` and write on; the fragment writes the hit's depth). `aa` will turn
-// on alpha-to-coverage edges (window with MSAA; ADR 0008 d8) and is ignored for now: a miss is always discarded, the
-// offscreen rule. Call between `BeginDrawing`/`EndDrawing` or `BeginTextureMode`/`EndTextureMode`; raylib's batch is
-// flushed first and the GL state it changes (culling and cull face, depth test/func/mask, alpha-to-coverage, active
-// texture, texture, VAO and array-buffer bindings) restored.
+// proxy box (back faces only, depth test `GL_LESS` and write on, blending off; the fragment writes the hit's depth).
+// `aa` on (a window with MSAA; ADR 0008 d8) = alpha-to-coverage on and a near miss within one pixel footprint writes
+// its coverage (`aa_coverage`), the boxes grown by `proxy_aa_margin`; `aa` off (offscreen) = every miss discarded.
+// Call between `BeginDrawing`/`EndDrawing` or `BeginTextureMode`/`EndTextureMode`; raylib's batch is flushed first and
+// the GL state it changes (culling and cull face, depth test/func/mask, colour mask, alpha-to-coverage, blending,
+// active texture, texture, VAO and array-buffer bindings) restored. An empty viewport (height 0, e.g. a minimised
+// window) draws the background only.
 modern_draw_scene :: proc(
 	r: ^Modern_Renderer,
 	pos: core.Position,
@@ -517,9 +528,21 @@ modern_draw_scene :: proc(
 	rlgl.DisableShader()
 
 	// Pass 4: opaque players, each its own proxy box and SDF (the players never blend).
+	viewport: [4]i32
+	gl.GetIntegerv(gl.VIEWPORT, &viewport[0])
+	if viewport[3] <= 0 {
+		return .None // no pixel footprint (pixel_footprint_scale would be +Inf): nothing to raster anyway
+	}
+	pixel_scale := pixel_footprint_scale(cam.fov, f64(viewport[3]))
+	eye := camera_eye(cam)
 	boxes: [core.PLAYER_COUNT]Aabb
 	for &box, p in boxes {
 		box = sdf_player_bounds(r.scene, p)
+		if aa {
+			m := proxy_aa_margin(box, eye, pixel_scale)
+			box.min -= {m, m, m}
+			box.max += {m, m, m}
+		}
 		proxy_box_vertices(box, r.proxy[p * PROXY_BOX_VERTICES:][:PROXY_BOX_VERTICES])
 	}
 	gl.BindBuffer(gl.ARRAY_BUFFER, r.proxy_vbo)
@@ -529,7 +552,11 @@ modern_draw_scene :: proc(
 	gl.Enable(gl.CULL_FACE)
 	gl.CullFace(gl.FRONT) // with raylib's glFrontFace(GL_CCW), which it never changes: proxy_box_vertices is CCW outward
 	gl.Disable(gl.BLEND) // opaque players: raylib leaves alpha blending on
-	gl.BindTexture(gl.TEXTURE_2D, r.data_texture) // unit 0 (gl_save_state)
+	gl_set(gl.SAMPLE_ALPHA_TO_COVERAGE, aa) // the edge alpha becomes MSAA coverage; offscreen discards near misses
+	// The edge alpha is coverage, not translucency: keep it out of the colour buffer's alpha (GL_SAMPLE_ALPHA_TO_ONE
+	// would too, but GLES/wasm lacks it), so a target later drawn with blending stays opaque.
+	gl.ColorMask(true, true, true, false)
+	gl.BindTexture(gl.TEXTURE_2D, r.data_texture) // DATA_TEXTURE_UNIT, made active by gl_save_state
 
 	rig := light_rig(cam)
 	mvp := mat_mul(projection(cam, aspect), model_view(cam))
@@ -537,7 +564,7 @@ modern_draw_scene :: proc(
 		u: Body_Uniform,
 		v: core.V3,
 	} {
-		{.Eye, camera_eye(cam)},
+		{.Eye, eye},
 		{.Forward, camera_forward(cam)},
 		{.Key_Dir, rig.key},
 		{.Fill_Dir, rig.fill},
@@ -545,9 +572,13 @@ modern_draw_scene :: proc(
 	}
 	strength := [4]f32{f32(theme.key), f32(theme.fill), f32(theme.rim), f32(theme.ambient)}
 	unit: c.int = DATA_TEXTURE_UNIT
+	aa_on := c.int(aa ? 1 : 0)
+	scale := f32(pixel_scale)
 	rlgl.EnableShader(r.body_shader.id)
 	rlgl.SetUniformMatrix(r.loc_body[.Mvp], to_raylib(mvp))
 	rlgl.SetUniform(r.loc_body[.Data], &unit, c.int(rl.ShaderUniformDataType.INT), 1)
+	rlgl.SetUniform(r.loc_body[.Aa], &aa_on, c.int(rl.ShaderUniformDataType.INT), 1)
+	rlgl.SetUniform(r.loc_body[.Pixel_Scale], &scale, c.int(rl.ShaderUniformDataType.FLOAT), 1)
 	for e in vec3s {
 		v := v3_to_f32(e.v)
 		rlgl.SetUniform(r.loc_body[e.u], &v, c.int(rl.ShaderUniformDataType.VEC3), 1)
@@ -658,4 +689,39 @@ frag_depth :: proc(mvp: M, p: core.V3) -> f64 {
 	z := mvp[2] * p.x + mvp[6] * p.y + mvp[10] * p.z + mvp[14]
 	w := mvp[3] * p.x + mvp[7] * p.y + mvp[11] * p.z + mvp[15]
 	return (z / w + 1) / 2
+}
+
+// pixel_footprint_scale is the height of one pixel per metre of view depth: a viewport `height` pixels tall spans
+// `2·tan(fov/2)` per metre (`fov` in degrees, as `perspective`). modern_body.fs (`pixelScale`) multiplies it by the
+// distance `t` along the ray rather than the view depth, which off axis is `1/cos θ` larger (≈ 1.2 in the corners at
+// fov 50): a slightly wider, conservative AA band toward the screen edges.
+@(private)
+pixel_footprint_scale :: proc(fov, height: f64) -> f64 {
+	x := fov * core.PI / 360
+	return 2 * (core.cr_sin(x) / core.cr_cos(x)) / height
+}
+
+// aa_coverage is the edge alpha of a ray that missed (ADR 0008 d8), `closest` being its smallest `d / footprint` along
+// the march: 1 − closest, so it falls from 1 at the surface to 0 one pixel footprint away, continuous with the hits'
+// alpha 1. `keep` = false (discard) for a ray farther than the footprint. modern_body.fs does the same.
+@(private)
+aa_coverage :: proc(closest: f64) -> (alpha: f64, keep: bool) {
+	if closest >= 1 {
+		return 0, false
+	}
+	return 1 - max(closest, 0), true
+}
+
+// proxy_aa_margin is how much a proxy box grows when `aa` is on, so it contains every near miss that gets coverage:
+// one pixel footprint at the box's farthest corner from `eye`. The surface is at least 3·SMOOTH_K/4 inside the box
+// (`smin_poly` pushes it out by at most SMOOTH_K/4), so while a footprint is below that a near miss lies within the
+// original box and no ray that writes coverage is farther than that corner; the margin then covers its footprint.
+@(private)
+proxy_aa_margin :: proc(box: Aabb, eye: core.V3, pixel_scale: f64) -> f64 {
+	far := 0.0
+	for axis in 0 ..< 3 {
+		d := max(abs(box.min[axis] - eye[axis]), abs(box.max[axis] - eye[axis]))
+		far += d * d
+	}
+	return math.sqrt(far) * pixel_scale
 }

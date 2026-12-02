@@ -1,6 +1,7 @@
 package render
 
 import "app:core"
+import "core:math"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
@@ -105,21 +106,32 @@ test_modern_glsl_defines_match_constants :: proc(t: ^testing.T) {
 	testing.expect_value(t, seen, len(want))
 }
 
+// STRUCTURAL_LITERALS are numbers the GLSL writes for their own sake, not as a tuned value: indices and halves, the
+// fullscreen triangle's `gl_VertexID == 1/2` and NDC `-1.0`/`3.0`, `1.0 - x`, `* 0.5`. A define whose text is one of
+// them cannot be told apart from those uses, so the grep skips it rather than forbid a visual constant from taking
+// that value (RIM_POWER = 3.0, #235); every other define is still checked in every source.
+@(private = "file", rodata)
+STRUCTURAL_LITERALS := [?]string{"0", "1", "2", "0.0", "0.25", "0.5", "1.0", "2.0", "3.0"}
+
 @(private = "file")
-MIN_GREPPED_INT :: 3
+is_structural_literal :: proc(text: string) -> bool {
+	for s in STRUCTURAL_LITERALS {
+		if text == s {return true}
+	}
+	return false
+}
 
 @(test)
 test_modern_glsl_no_literal_constants :: proc(t: ^testing.T) {
-	// No GLSL source spells out the value of a generated constant: it must use the #define name. Integers below
-	// MIN_GREPPED_INT are skipped (the fullscreen triangle's `gl_VertexID == 1/2`); `vec2` or `2.0` never match
-	// (contains_token).
+	// No GLSL source spells out the value of a generated constant: it must use the #define name. Structural literals
+	// are skipped (STRUCTURAL_LITERALS); `vec2` or `2.0` never match `2` (contains_token).
 	defer free_all(context.temp_allocator)
 	buf: [64]u8
 	for src in MODERN_SOURCES {
 		code := strip_line_comments(src, context.temp_allocator)
 		for d in MODERN_GLSL_DEFINES {
-			if d.is_int && d.value < MIN_GREPPED_INT {continue}
 			text := glsl_define_value(buf[:], d)
+			if is_structural_literal(text) {continue}
 			testing.expectf(
 				t,
 				!contains_token(code, text),
@@ -175,6 +187,27 @@ contains_token :: proc(src, tok: string) -> bool {
 }
 
 @(test)
+test_structural_literals_skip_only_structural :: proc(t: ^testing.T) {
+	// The skip list covers the fullscreen triangle's numbers and nothing more.
+	testing.expect(t, is_structural_literal("3.0"))
+	testing.expect(t, is_structural_literal("2"))
+	testing.expect(t, !is_structural_literal("3")) // SDF_TEXEL_COLOR_TAG, SDF_TEXEL_POINTS, SDF_GROUP_COUNT stay grepped
+	testing.expect(t, !is_structural_literal("27"))
+	// The only float define the grep skips today is RIM_POWER; any other float must stay grepped.
+	buf: [64]u8
+	skipped_floats := 0
+	for d in MODERN_GLSL_DEFINES {
+		if d.is_int {continue}
+		text := glsl_define_value(buf[:], d)
+		if is_structural_literal(text) {
+			testing.expectf(t, d.name == "RIM_POWER", "%s (%s) escapes the grep", d.name, text)
+			skipped_floats += 1
+		}
+	}
+	testing.expect_value(t, skipped_floats, 1)
+}
+
+@(test)
 test_strip_line_comments :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	got := strip_line_comments("a = 4; // pass 4\n// 27\nb", context.temp_allocator)
@@ -213,7 +246,7 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 	body := strings.concatenate({MODERN_BODY_VS, MODERN_BODY_FS}, context.temp_allocator)
 	for name in BODY_UNIFORM_NAMES {
 		found := false
-		for decl in ([]string{"vec3", "vec4", "mat4", "int", "sampler2D"}) {
+		for decl in ([]string{"float", "vec3", "vec4", "mat4", "int", "sampler2D"}) {
 			want := strings.concatenate(
 				{"uniform ", decl, " ", string(name), ";"},
 				context.temp_allocator,
@@ -364,4 +397,63 @@ test_frag_depth :: proc(t: ^testing.T) {
 	a := frag_depth(mvp, eye + fwd * 2)
 	b := frag_depth(mvp, eye + fwd * 3)
 	testing.expect(t, 0 < a && a < b && b < 1)
+}
+
+@(private = "file")
+FOOTPRINT_TOLERANCE :: 1e-9
+
+@(test)
+test_pixel_footprint_scale :: proc(t: ^testing.T) {
+	// A point one footprint above the view axis at distance d lands exactly one pixel above the centre.
+	cam := image_camera(1.2, 0)
+	aspect, height := 1.5, 600.0
+	scale := pixel_footprint_scale(cam.fov, height)
+	p := projection(cam, aspect)
+	for d in ([]f64{0.5, 3, 12}) {
+		y := d * scale // view space (0, y, −d)
+		clip_y := p[5] * y
+		clip_w := p[11] * -d
+		pixels := clip_y / clip_w * height / 2
+		testing.expectf(t, abs(pixels - 1) < FOOTPRINT_TOLERANCE, "d = %v: %v px", d, pixels)
+	}
+}
+
+@(test)
+test_aa_coverage :: proc(t: ^testing.T) {
+	// Touching the surface = opaque; half a footprint away = half; one footprint or more = discarded.
+	alpha, keep := aa_coverage(0)
+	testing.expect(t, keep && alpha == 1)
+	alpha, keep = aa_coverage(0.5)
+	testing.expect(t, keep && alpha == 0.5)
+	alpha, keep = aa_coverage(-0.1) // inside HIT_EPS would be a hit; never above 1
+	testing.expect(t, keep && alpha == 1)
+	_, keep = aa_coverage(1)
+	testing.expect(t, !keep)
+	_, keep = aa_coverage(SDF_FAR)
+	testing.expect(t, !keep)
+}
+
+@(test)
+test_proxy_aa_margin :: proc(t: ^testing.T) {
+	// The margin is one footprint at the farthest corner, so it covers the footprint at every point of the box.
+	box := Aabb{{-1, 0, -0.5}, {1, 2, 0.5}}
+	eye := core.V3{0, 1, 4}
+	scale := 0.002
+	m := proxy_aa_margin(box, eye, scale)
+	far_corner := core.V3{1, 2, -0.5} - eye
+	testing.expect(t, abs(m - norm(far_corner) * scale) < FOOTPRINT_TOLERANCE)
+	for i in 0 ..< 8 {
+		c := core.V3 {
+			i & 1 != 0 ? box.max.x : box.min.x,
+			i & 2 != 0 ? box.max.y : box.min.y,
+			i & 4 != 0 ? box.max.z : box.min.z,
+		}
+		testing.expect(t, norm(c - eye) * scale <= m + FOOTPRINT_TOLERANCE)
+	}
+	testing.expect_value(t, proxy_aa_margin(box, eye, 0), 0)
+}
+
+@(private = "file")
+norm :: proc(v: core.V3) -> f64 {
+	return math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
 }
