@@ -239,11 +239,19 @@ cmd_smoke() {
 	odin build src $COLLECTION $VET -debug -out:"$OUT/grapplemap-smoke"
 	local run=() args
 	[ -n "${DISPLAY:-}" ] || run=(xvfb-run -a)
-	for args in "--show t337 --frames 600" "--show p96 --frames 120" "--frames 60"; do
+	for args in "--show t337 --frames 600" "--show p96 --frames 120" "--style reference --show p96 --frames 120" "--frames 60"; do
 		echo "smoke: grapplemap-smoke $args"
 		# shellcheck disable=SC2086
 		${run[@]+"${run[@]}"} "$OUT/grapplemap-smoke" $args
 	done
+	# `--image` on the modern path: exit 0 and a non-empty file.
+	local img
+	img="$(mktemp "$OUT/smoke-XXXXXX.png")"
+	echo "smoke: grapplemap-smoke --image p96 $img --style modern"
+	${run[@]+"${run[@]}"} "$OUT/grapplemap-smoke" --image p96 "$img" --style modern
+	local rc=$?
+	[ $rc -eq 0 ] && [ -s "$img" ] || { rm -f "$img"; echo "smoke: modern --image failed" >&2; return 1; }
+	rm -f "$img"
 }
 
 cmd_ci() {

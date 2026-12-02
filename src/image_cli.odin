@@ -170,6 +170,12 @@ image_style :: proc(state: ^App_State) -> render.Render_Style {
 	return state.style.? or_else .Reference
 }
 
+// viewer_style is the path the viewer starts on: `--style`, or the modern path by default (phase 4 spec).
+@(private)
+viewer_style :: proc(state: ^App_State) -> render.Render_Style {
+	return state.style.? or_else .Modern
+}
+
 // render_reference_image renders `pos` into `pixels` on the reference path. Returns the exit code.
 @(private = "file")
 render_reference_image :: proc(img: Image_Args, pos: core.Position, pixels: []u8) -> int {

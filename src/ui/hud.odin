@@ -240,6 +240,7 @@ ACTION_HINTS := [Action]string {
 	.Toggle_Loop     = "loop",
 	.Toggle_Mirror   = "mirror",
 	.Toggle_Swap     = "swap",
+	.Toggle_Style    = "style",
 }
 
 // key_label names a bound key for the hint line.
@@ -265,17 +266,25 @@ key_label :: proc(k: rl.KeyboardKey) -> string {
 		return "N"
 	case .S:
 		return "S"
+	case .V:
+		return "V"
 	}
 	return "?"
 }
 
-// hud_hints is the one-line key tooltip, built from `BINDINGS` so it never drifts from them.
-hud_hints :: proc() -> string {
+// hud_hints is the one-line key tooltip, built from `BINDINGS` so it never drifts from them. Without the modern
+// path (`modern_available` false) the style toggle is left out: its key does nothing.
+hud_hints :: proc(modern_available: bool) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	for bind, i in BINDINGS {
-		if i > 0 {
+	first := true
+	for bind in BINDINGS {
+		if bind.action == .Toggle_Style && !modern_available {
+			continue
+		}
+		if !first {
 			strings.write_string(&b, "   ")
 		}
+		first = false
 		if bind.shift {
 			strings.write_string(&b, "Shift+")
 		}
@@ -294,7 +303,7 @@ hud_draw :: proc(font: rl.Font, v: ^Viewer, g: ^core.Graph, l: Hud_Layout, m: Mo
 	draw_text_fit(font, hud_caption_text(v, g), l.caption, HUD_TEXT_COLOR)
 	panel(l.bar)
 	panel(l.tip)
-	draw_text_fit(font, hud_hints(), l.tip, HUD_TEXT_DISABLED_COLOR)
+	draw_text_fit(font, hud_hints(v.modern_available), l.tip, HUD_TEXT_DISABLED_COLOR)
 
 	_, playing := v.playing.?
 	label := "Pause" if playing && !v.paused else "Play"

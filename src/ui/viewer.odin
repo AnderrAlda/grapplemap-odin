@@ -1,6 +1,7 @@
 package ui
 
 import "app:core"
+import "app:render"
 
 // The viewer's logic (docs/specs/phase-3-viewer.md, plan #201): no drawing, no raylib. A `Viewer` is only ever used
 // by pointer: `playing.path` borrows `path[:]`, so copying it while a step plays leaves a dangling slice.
@@ -21,23 +22,26 @@ Action :: enum u8 {
 	Toggle_Loop,
 	Toggle_Mirror,
 	Toggle_Swap,
+	Toggle_Style,
 }
 
 Viewer :: struct {
-	node:         core.Reoriented_Node,
-	shown_before: core.Reoriented_Node,
-	options:      [dynamic]core.Step,
-	selected:     int,
-	path:         [1]core.Reoriented_Step,
-	playing:      Maybe(core.Timed_Playback), // nil = at rest on `node`
-	paused:       bool,
-	speed_index:  int,
-	loop:         bool,
-	mirror:       bool,
-	swap:         bool,
-	scrubbing:    bool,
-	chaser:       core.Position,
-	chaser_valid: bool,
+	node:             core.Reoriented_Node,
+	shown_before:     core.Reoriented_Node,
+	options:          [dynamic]core.Step,
+	selected:         int,
+	path:             [1]core.Reoriented_Step,
+	playing:          Maybe(core.Timed_Playback), // nil = at rest on `node`
+	paused:           bool,
+	speed_index:      int,
+	loop:             bool,
+	mirror:           bool,
+	swap:             bool,
+	style:            render.Render_Style, // the render path the shell draws with (`viewer_set_style`)
+	modern_available: bool, // false: the modern path failed to init, `Toggle_Style` does nothing
+	scrubbing:        bool,
+	chaser:           core.Position,
+	chaser_valid:     bool,
 }
 
 // viewer_init (call `viewer_destroy` even if it fails) starts at `start`: a node (stored orientation) or a step (its own start end, then the step plays, so
@@ -167,8 +171,19 @@ viewer_apply :: proc(v: ^Viewer, g: ^core.Graph, a: Action) -> core.Error {
 		v.mirror = !v.mirror
 	case .Toggle_Swap:
 		v.swap = !v.swap
+	case .Toggle_Style:
+		if v.modern_available {
+			v.style = .Reference if v.style == .Modern else .Modern
+		}
 	}
 	return nil
+}
+
+// viewer_set_style sets the render path and whether the modern one can be used; an unavailable modern path forces
+// the reference one. Call after `viewer_init`, which resets both.
+viewer_set_style :: proc(v: ^Viewer, style: render.Render_Style, modern_available: bool) {
+	v.modern_available = modern_available
+	v.style = style if modern_available else .Reference
 }
 
 // viewer_scrub_begin pauses and lets the HUD drive the time with `viewer_scrub`.

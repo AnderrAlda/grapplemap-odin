@@ -1,6 +1,7 @@
 package ui
 
 import "app:core"
+import "app:render"
 import "core:slice"
 import "core:testing"
 
@@ -220,4 +221,30 @@ test_loop_resets_and_elapsed_uses_speed :: proc(t: ^testing.T) {
 	}
 	p, _ = v.playing.?
 	testing.expect(t, v.loop && !p.at_end, "looping restarts after the end")
+}
+
+@(test)
+test_toggle_style :: proc(t: ^testing.T) {
+	g := test_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	viewer_apply(&v, &g, .Play_Selected)
+	v.mirror, v.swap = true, true
+	_, playing := v.playing.?
+
+	// Unavailable: forced to the reference path, the toggle does nothing.
+	viewer_set_style(&v, .Modern, false)
+	testing.expect_value(t, v.style, render.Render_Style.Reference)
+	viewer_apply(&v, &g, .Toggle_Style)
+	testing.expect_value(t, v.style, render.Render_Style.Reference)
+
+	viewer_set_style(&v, .Modern, true)
+	testing.expect_value(t, v.style, render.Render_Style.Modern)
+	viewer_apply(&v, &g, .Toggle_Style)
+	testing.expect_value(t, v.style, render.Render_Style.Reference)
+	viewer_apply(&v, &g, .Toggle_Style)
+	testing.expect_value(t, v.style, render.Render_Style.Modern)
+	_, still_playing := v.playing.?
+	testing.expect(t, still_playing == playing && v.mirror && v.swap && !v.paused)
 }
