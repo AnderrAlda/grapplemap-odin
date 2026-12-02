@@ -2,8 +2,9 @@
 // Modern renderer, pass 3: procedural tatami (phase 4 spec, `modern.odin`). Tiles of TATAMI_TILE_L (x) by
 // TATAMI_TILE_W (z) in rows offset by half a tile (mat_seam_distance of modern.odin), seams of TATAMI_SEAM_WIDTH
 // antialiased with fwidth, lit with the up normal by the key (times the shadow map's `shadowFactor`, from
-// modern_shadow_lookup.glsl inserted by `modern_shader_source`) and the ambient, and faded over MAT_EDGE_FALLOFF into
-// the background gradient's colour at the same screen row (mat_edge_fade), so the border never shows.
+// modern_shadow_lookup.glsl inserted by `modern_shader_source`) and the ambient (times the players' contact AO,
+// `aoFactor` of modern_ao.glsl), and faded over MAT_EDGE_FALLOFF into the background gradient's colour at the same
+// screen row (mat_edge_fade), so the border never shows.
 
 in vec2 vGround; // world (x, z)
 
@@ -43,7 +44,9 @@ void main() {
     // The normal is +y, so n·L is keyDir.y; the shadow darkens the key only.
     vec3 up = vec3(0.0, 1.0, 0.0);
     float shadow = shadowFactor(vec3(vGround.x, 0.0, vGround.y), up, keyDir);
-    vec3 lit = albedo * (lightStrength.w + lightStrength.x * max(keyDir.y, 0.0) * shadow);
+    // The players' contact AO darkens the ambient only (the mat has no fill term).
+    float ao = aoFactor(vec3(vGround.x, 0.0, vGround.y), up);
+    vec3 lit = albedo * (lightStrength.w * ao + lightStrength.x * max(keyDir.y, 0.0) * shadow);
 
     // mat_edge_fade, blending into pass 1's colour at this row so the mat's border is invisible.
     float edge = MAT_HALF_SIZE - max(abs(vGround.x), abs(vGround.y));

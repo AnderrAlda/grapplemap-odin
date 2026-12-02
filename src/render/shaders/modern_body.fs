@@ -3,8 +3,9 @@
 // `sdf_eval`'s formula (src/render/sdf.odin), read from `sdf_pack`'s data texture; the ray entry is
 // `ray_box_entry` + `march_start`, the edge alpha `aa_coverage` and the depth `frag_depth` (src/render/modern.odin),
 // their CPU mirrors. The SDF and its box (`sceneDist`, `sceneNormal`, `rayBox`; uniforms `sdfData`, `player`,
-// `boxMin`, `boxMax`) are modern_sdf.glsl and the shadow lookup (`shadowFactor`) is modern_shadow_lookup.glsl, both
-// inserted by `modern_shader_source` after the #define block.
+// `boxMin`, `boxMax`) are modern_sdf.glsl over modern_sdf_data.glsl, the shadow lookup (`shadowFactor`)
+// modern_shadow_lookup.glsl and the AO over both players (`aoFactor`) modern_ao.glsl, all inserted by
+// `modern_shader_source` after the #define block.
 
 in vec3 vWorld; // a back face of the proxy box: the ray's exit side
 
@@ -58,8 +59,9 @@ void main() {
     vec3 n = sceneNormal(p);
     // The shadow darkens the key only: fill, rim and ambient are not the shadow's light.
     float key = lightStrength.x * max(dot(n, keyDir), 0.0) * shadowFactor(p, n, keyDir);
-    float diffuse = lightStrength.w + key +
-                    lightStrength.y * max(dot(n, fillDir), 0.0);
+    // AO darkens the ambient and the fill (the sky-like lights), not the key or the rim.
+    float ao = aoFactor(p, n);
+    float diffuse = (lightStrength.w + lightStrength.y * max(dot(n, fillDir), 0.0)) * ao + key;
     // Clamped: f32 can give n·v slightly above 1, and pow of a negative base is undefined (NaN on some drivers).
     float rim = lightStrength.z * pow(clamp(1.0 - dot(n, -rd), 0.0, 1.0), RIM_POWER) * max(dot(n, rimDir), 0.0);
     fragColor = vec4(base * diffuse + vec3(rim), alpha);

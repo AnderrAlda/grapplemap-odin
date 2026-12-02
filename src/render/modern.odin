@@ -38,7 +38,11 @@ MODERN_SHADOW_FS :: #load("shaders/modern_shadow.fs", string)
 // Chunks without a #version line, inserted by modern_shader_source after the #define block: the player's SDF and
 // proxy box (body and shadow passes) and the shadow map lookup (mat and body passes).
 @(private)
+MODERN_SDF_DATA_GLSL :: #load("shaders/modern_sdf_data.glsl", string)
+@(private)
 MODERN_SDF_GLSL :: #load("shaders/modern_sdf.glsl", string)
+@(private)
+MODERN_AO_GLSL :: #load("shaders/modern_ao.glsl", string)
 @(private)
 MODERN_SHADOW_LOOKUP_GLSL :: #load("shaders/modern_shadow_lookup.glsl", string)
 
@@ -66,12 +70,14 @@ Body_Uniform :: enum {
 	Pixel_Scale,
 	Shadow_Map,
 	Shadow_View_Proj,
+	Ao_Min,
+	Ao_Max,
 }
 
 @(private, rodata)
 BODY_UNIFORM_NAMES := [Body_Uniform]cstring {
 	.Mvp              = "mvp",
-	.Data             = "sdfData",
+	.Data             = UNIFORM_SDF_DATA,
 	.Player           = "player",
 	.Eye              = "eye",
 	.Forward          = "camForward",
@@ -85,7 +91,19 @@ BODY_UNIFORM_NAMES := [Body_Uniform]cstring {
 	.Pixel_Scale      = "pixelScale",
 	.Shadow_Map       = UNIFORM_SHADOW_MAP,
 	.Shadow_View_Proj = UNIFORM_SHADOW_VIEW_PROJ,
+	.Ao_Min           = UNIFORM_AO_MIN,
+	.Ao_Max           = UNIFORM_AO_MAX,
 }
+
+// The data texture's sampler (modern_sdf_data.glsl), in the body, shadow and mat programs.
+@(private)
+UNIFORM_SDF_DATA :: "sdfData"
+
+// The AO chunk's bounds (modern_ao.glsl: ao_bounds), in the mat and the body programs.
+@(private)
+UNIFORM_AO_MIN :: "aoMin"
+@(private)
+UNIFORM_AO_MAX :: "aoMax"
 
 // The shadow lookup's uniforms (modern_shadow_lookup.glsl), in both the mat and the body programs.
 @(private)
@@ -108,7 +126,7 @@ Shadow_Uniform :: enum {
 @(private, rodata)
 SHADOW_UNIFORM_NAMES := [Shadow_Uniform]cstring {
 	.Mvp     = "mvp",
-	.Data    = "sdfData",
+	.Data    = UNIFORM_SDF_DATA,
 	.Player  = "player",
 	.Box_Min = "boxMin",
 	.Box_Max = "boxMax",
@@ -128,6 +146,9 @@ Mat_Uniform :: enum {
 	Viewport_Rows,
 	Shadow_Map,
 	Shadow_View_Proj,
+	Data,
+	Ao_Min,
+	Ao_Max,
 }
 
 @(private, rodata)
@@ -142,6 +163,9 @@ MAT_UNIFORM_NAMES := [Mat_Uniform]cstring {
 	.Viewport_Rows     = "viewportRows",
 	.Shadow_Map        = UNIFORM_SHADOW_MAP,
 	.Shadow_View_Proj  = UNIFORM_SHADOW_VIEW_PROJ,
+	.Data              = UNIFORM_SDF_DATA,
+	.Ao_Min            = UNIFORM_AO_MIN,
+	.Ao_Max            = UNIFORM_AO_MAX,
 }
 
 // The mat (pass 3, metres): a finite square of half-size MAT_HALF_SIZE centred on the origin (it does not follow the
@@ -247,6 +271,8 @@ MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"SHADOW_BIAS", SHADOW_BIAS, false},
 	{"SHADOW_NORMAL_OFFSET", SHADOW_NORMAL_OFFSET, false},
 	{"SHADOW_PCF_RADIUS", SHADOW_PCF_RADIUS, true},
+	{"AO_MAX_DIST", AO_MAX_DIST, false},
+	{"AO_STRENGTH", AO_STRENGTH, false},
 }
 
 // glsl_define_value writes `d.value` as GLSL source into `buf`: an int, or the shortest f64 round-trip text with a
@@ -462,7 +488,7 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 	r.mat_shader, err = modern_load_shader(
 		MODERN_MAT_VS,
 		MODERN_MAT_FS,
-		{MODERN_SHADOW_LOOKUP_GLSL},
+		{MODERN_SDF_DATA_GLSL, MODERN_SHADOW_LOOKUP_GLSL, MODERN_AO_GLSL},
 		allocator,
 	)
 	if err != .None {
@@ -480,7 +506,7 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 	r.body_shader, err = modern_load_shader(
 		MODERN_BODY_VS,
 		MODERN_BODY_FS,
-		{MODERN_SDF_GLSL, MODERN_SHADOW_LOOKUP_GLSL},
+		{MODERN_SDF_DATA_GLSL, MODERN_SDF_GLSL, MODERN_SHADOW_LOOKUP_GLSL, MODERN_AO_GLSL},
 		allocator,
 	)
 	if err != .None {
@@ -505,7 +531,7 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 	r.shadow_shader, err = modern_load_shader(
 		MODERN_BODY_VS,
 		MODERN_SHADOW_FS,
-		{MODERN_SDF_GLSL},
+		{MODERN_SDF_DATA_GLSL, MODERN_SDF_GLSL},
 		allocator,
 	)
 	if err != .None {
@@ -747,7 +773,8 @@ gl_restore_state :: proc(s: Gl_Saved_State) {
 // caller's framebuffer and viewport again); pass 3, the mat (back faces culled, so it is hidden from below; depth
 // test `GL_LESS` and write on; the same `mvp` as the bodies; blending off); then pass 4, each player's proxy box (back
 // faces only, depth test `GL_LESS` and write on, blending off; the fragment writes the hit's depth). Passes 3 and 4
-// darken the key by the shadow map with PCF (SHADOW_TEXTURE_UNIT).
+// darken the key by the shadow map with PCF (SHADOW_TEXTURE_UNIT) and the ambient (and the bodies' fill) by the
+// analytic AO of both players' primitives (ao.odin; the data texture, inside `ao_bounds`).
 // `aa` on (a window with MSAA; ADR 0008 d8) = alpha-to-coverage on and a near miss within one pixel footprint writes
 // its coverage (`aa_coverage`), the boxes grown by `proxy_aa_margin`; `aa` off (offscreen) = every miss discarded.
 // Call between `BeginDrawing`/`EndDrawing` or `BeginTextureMode`/`EndTextureMode`; raylib's batch is flushed first and
@@ -871,6 +898,9 @@ modern_draw_scene :: proc(
 	gl.ActiveTexture(gl.TEXTURE0 + DATA_TEXTURE_UNIT)
 	shadow_unit: c.int = SHADOW_TEXTURE_UNIT
 	shadow_view_proj := to_raylib(frustum.view_proj)
+	// Passes 3 and 4 read both players' primitives for the AO (the data texture stays on DATA_TEXTURE_UNIT).
+	ao := ao_bounds(casters[:])
+	ao_min, ao_max := v3_to_f32(ao.min), v3_to_f32(ao.max)
 
 	// Pass 3: the mat. Depth on, so the bodies (whose gl_FragDepth uses the same mvp) sink into it where they cross
 	// y = 0; its edge fades into pass 1's colour at the same row (viewportRows). The faded band writes depth too, so a
@@ -902,6 +932,9 @@ modern_draw_scene :: proc(
 	rlgl.SetUniform(r.loc_mat[.Viewport_Rows], &rows, c.int(rl.ShaderUniformDataType.VEC2), 1)
 	rlgl.SetUniform(r.loc_mat[.Shadow_Map], &shadow_unit, c.int(rl.ShaderUniformDataType.INT), 1)
 	rlgl.SetUniformMatrix(r.loc_mat[.Shadow_View_Proj], shadow_view_proj)
+	rlgl.SetUniform(r.loc_mat[.Data], &data_unit, c.int(rl.ShaderUniformDataType.INT), 1)
+	rlgl.SetUniform(r.loc_mat[.Ao_Min], &ao_min, c.int(rl.ShaderUniformDataType.VEC3), 1)
+	rlgl.SetUniform(r.loc_mat[.Ao_Max], &ao_max, c.int(rl.ShaderUniformDataType.VEC3), 1)
 	gl.BindVertexArray(r.empty_vao)
 	gl.DrawArrays(gl.TRIANGLES, 0, MAT_VERTICES)
 	rlgl.DisableShader()
@@ -930,6 +963,8 @@ modern_draw_scene :: proc(
 	rlgl.SetUniform(r.loc_body[.Data], &data_unit, c.int(rl.ShaderUniformDataType.INT), 1)
 	rlgl.SetUniform(r.loc_body[.Shadow_Map], &shadow_unit, c.int(rl.ShaderUniformDataType.INT), 1)
 	rlgl.SetUniformMatrix(r.loc_body[.Shadow_View_Proj], shadow_view_proj)
+	rlgl.SetUniform(r.loc_body[.Ao_Min], &ao_min, c.int(rl.ShaderUniformDataType.VEC3), 1)
+	rlgl.SetUniform(r.loc_body[.Ao_Max], &ao_max, c.int(rl.ShaderUniformDataType.VEC3), 1)
 	rlgl.SetUniform(r.loc_body[.Aa], &aa_on, c.int(rl.ShaderUniformDataType.INT), 1)
 	rlgl.SetUniform(r.loc_body[.Pixel_Scale], &scale, c.int(rl.ShaderUniformDataType.FLOAT), 1)
 	for e in vec3s {
