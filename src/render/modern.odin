@@ -111,6 +111,10 @@ TATAMI_TILE_L :: 2.0
 TATAMI_TILE_W :: 1.0
 TATAMI_SEAM_WIDTH :: 0.015
 
+// MAT_MIN_FOOTPRINT (m) is the smallest pixel footprint the seams' antialiasing ramp uses: the mat seen edge-on has a
+// footprint of 0 along one axis, and smoothstep with equal edges is undefined in GLSL.
+MAT_MIN_FOOTPRINT :: 1e-6
+
 // MAT_VERTICES: the mat is two triangles from gl_VertexID (modern_mat.vs).
 @(private)
 MAT_VERTICES :: 6
@@ -180,6 +184,7 @@ MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"TATAMI_TILE_L", TATAMI_TILE_L, false},
 	{"TATAMI_TILE_W", TATAMI_TILE_W, false},
 	{"TATAMI_SEAM_WIDTH", TATAMI_SEAM_WIDTH, false},
+	{"MAT_MIN_FOOTPRINT", MAT_MIN_FOOTPRINT, false},
 	{"MAT_VERTICES", MAT_VERTICES, true},
 }
 

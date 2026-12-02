@@ -227,6 +227,20 @@ test_strip_line_comments :: proc(t: ^testing.T) {
 	testing.expect_value(t, got, "a = 4; \n\nb\n")
 }
 
+// glsl_uses reports whether the GLSL `src` names `tok` in code, not only in a `//` comment. Uses
+// `context.temp_allocator`; the caller frees it.
+@(private = "file")
+glsl_uses :: proc(src, tok: string) -> bool {
+	return contains_token(strip_line_comments(src, context.temp_allocator), tok)
+}
+
+@(test)
+test_glsl_uses :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect(t, glsl_uses("float x = TATAMI_TILE_W;", "TATAMI_TILE_W"))
+	testing.expect(t, !glsl_uses("// tiles of TATAMI_TILE_W\nfloat x = 1.0;", "TATAMI_TILE_W"))
+}
+
 @(test)
 test_contains_token :: proc(t: ^testing.T) {
 	testing.expect(t, contains_token("x = 0.04;", "0.04"))
@@ -290,10 +304,10 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 		testing.expectf(t, found, "mat shaders lack uniform %s", name)
 	}
 	testing.expect(t, strings.contains(MODERN_MAT_VS, "gl_VertexID"))
-	testing.expect(t, contains_token(MODERN_MAT_VS, "MAT_VERTICES"))
-	// TATAMI_TILE_W/L escape the literal grep (1.0/2.0): the mat must at least read them by name.
+	testing.expect(t, glsl_uses(MODERN_MAT_VS, "MAT_VERTICES"))
+	// TATAMI_TILE_W/L escape the literal grep (1.0/2.0): the mat must at least read them by name, in code.
 	for name in ([]string{"TATAMI_TILE_W", "TATAMI_TILE_L"}) {
-		testing.expectf(t, contains_token(MODERN_MAT_FS, name), "modern_mat.fs ignores %s", name)
+		testing.expectf(t, glsl_uses(MODERN_MAT_FS, name), "modern_mat.fs ignores %s", name)
 	}
 	testing.expect(t, !strings.contains(MODERN_MAT_VS, "\nin "))
 	free_all(context.temp_allocator)

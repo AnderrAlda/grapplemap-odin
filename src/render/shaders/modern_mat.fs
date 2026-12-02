@@ -30,7 +30,8 @@ vec2 seamDistance(vec2 g) {
 // far seams fade out instead of aliasing (Ben Golus, "The Best Darn Grid Shader (Yet)", 2023).
 vec2 seamCoverage(vec2 d, vec2 fw) {
     vec2 halfWidth = vec2(TATAMI_SEAM_WIDTH * 0.5);
-    vec2 halfPixel = fw * 0.5;
+    // Edge-on (fw = 0 on an axis) smoothstep's edges would meet, which GLSL leaves undefined: keep a minimum footprint.
+    vec2 halfPixel = max(fw, vec2(MAT_MIN_FOOTPRINT)) * 0.5;
     vec2 drawn = max(halfWidth, halfPixel);
     return (1.0 - smoothstep(drawn - halfPixel, drawn + halfPixel, d)) * (halfWidth / drawn);
 }
