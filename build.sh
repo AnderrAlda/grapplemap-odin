@@ -229,7 +229,7 @@ cmd_bench() {
 }
 
 # smoke: debug build without ASan (build/grapplemap-smoke: loading the real database takes ~11 s there, 2+ min with ASan; the
-# tracking allocator still finds leaks and bad frees, ASan stays in `test`), then the viewer on the real database for a few seconds: a transition that plays and loops, a
+# tracking allocator still finds leaks and bad frees, ASan stays in `test`), then the viewer on the real database for a few seconds: a transition that plays, a
 # position at rest, the default database path. Each run must exit 0 (3 = leak or bad free).
 # Runs under xvfb-run when DISPLAY is unset. Not part of `ci` (needs X and the reference/GrappleMap submodule); the
 # CI `build` job (ubuntu, debug) runs it.
