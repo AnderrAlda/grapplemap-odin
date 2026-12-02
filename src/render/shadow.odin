@@ -17,16 +17,19 @@ SHADOW_MAP_SIZE :: 512
 
 // SHADOW_MIN_EXTENT (m) is the smallest side of the frustum on each axis: a tiny or flat box still gets a usable
 // depth range and texels no smaller than SHADOW_MIN_EXTENT / SHADOW_MAP_SIZE.
+@(private)
 SHADOW_MIN_EXTENT :: 0.5
 
 // SHADOW_VERTICAL_COS: when the light is within this cosine of vertical, the light basis takes world +z as its
 // helper axis instead of world +y (whose cross product with the light would vanish). The rig's key sits at
 // SHADOW_ELEVATION (55°, cos to vertical ≈ 0.82), so it always uses +y and the basis turns with the yaw.
+@(private)
 SHADOW_VERTICAL_COS :: 0.99
 
 // Shadow_Frustum is the light's orthographic view-projection (world → NDC; `M` column-major as `camera.odin`), the
 // frustum's side on each light axis (x, y: the square the map covers; z: the depth range) and the world size of a
 // texel (`extent.x / SHADOW_MAP_SIZE`).
+@(private)
 Shadow_Frustum :: struct {
 	view_proj: M,
 	extent:    core.V3,
@@ -38,6 +41,7 @@ Shadow_Frustum :: struct {
 // corners of each box are projected onto that basis; x and y take a square of side max(width, height,
 // SHADOW_MIN_EXTENT) around their centre, z its range grown to SHADOW_MIN_EXTENT around its centre. NDC z is −1 at the
 // side nearest the light (depth 0) and +1 at the farthest.
+@(private)
 shadow_frustum :: proc(boxes: []Aabb, dir: core.V3) -> Shadow_Frustum {
 	helper := core.V3{0, 1, 0}
 	if abs(dir.y) > SHADOW_VERTICAL_COS {
@@ -89,6 +93,7 @@ shadow_frustum :: proc(boxes: []Aabb, dir: core.V3) -> Shadow_Frustum {
 }
 
 // shadow_ndc maps the world point `p` by the light's `view_proj` (orthographic, so w = 1).
+@(private)
 shadow_ndc :: proc(view_proj: M, p: core.V3) -> core.V3 {
 	m := view_proj
 	v := core.V3 {
@@ -100,10 +105,12 @@ shadow_ndc :: proc(view_proj: M, p: core.V3) -> core.V3 {
 	return v / w
 }
 
-// shadow_coord is modern_shadow_lookup.glsl's `shadowCoord`: the map's texture coordinate `uv` and the reference
-// depth of the world point `p`, both NDC mapped to [0, 1]. `inside` = false off the map's square (lit). The depth is
+// shadow_coord mirrors modern_shadow_lookup.glsl's `shadowFactor` after its receiver offset (`p` is the point already
+// moved by SHADOW_BIAS and SHADOW_NORMAL_OFFSET): the map's texture coordinate `uv` and the reference depth, both NDC
+// mapped to [0, 1]. `inside` = false off the map's square (lit). The depth is
 // clamped to [0, 1]: a receiver beyond the far plane (the mat under a jumping player) compares as 1, so any caster
 // between it and the light still shadows it, and one nearer than the near plane is never shadowed.
+@(private)
 shadow_coord :: proc(view_proj: M, p: core.V3) -> (uv: [2]f64, depth: f64, inside: bool) {
 	ndc := shadow_ndc(view_proj, p)
 	uv = {ndc.x * 0.5 + 0.5, ndc.y * 0.5 + 0.5}

@@ -2,6 +2,7 @@
 // (modern_body.fs). No #version line: `modern_shader_source` inserts this chunk after the #define block. The
 // coordinate is `shadow_coord` of src/render/shadow.odin, its CPU mirror.
 
+// GLSL ES 3.00 (wasm, phase 7) has no default precision for sampler2DShadow: declare it `highp` there.
 uniform sampler2DShadow shadowMap; // depth texture with GL_COMPARE_REF_TO_TEXTURE, LEQUAL, LINEAR (bilinear compare)
 uniform mat4 shadowViewProj; // Shadow_Frustum.view_proj: world to the light's NDC
 

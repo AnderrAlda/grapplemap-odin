@@ -1,6 +1,7 @@
-// Modern renderer: one player's SDF and its proxy box from `sdf_pack`'s data texture (ADR 0008 d1-d3), shared by the body pass
-// (modern_body.fs) and the shadow pass (modern_shadow.fs). No #version line: `modern_shader_source` inserts this chunk
-// after the #define block, so `sceneDist` has one source of truth. Its CPU mirror is `sdf_eval` (src/render/sdf.odin).
+// Modern renderer: one player's SDF and its proxy box from `sdf_pack`'s data texture (ADR 0008 d1-d3), shared by the
+// body pass (modern_body.fs) and the shadow pass (modern_shadow.fs). No #version line: `modern_shader_source` inserts
+// this chunk after the #define block, so `sceneDist` has one source of truth. Its CPU mirror is `sdf_eval`
+// (src/render/sdf.odin).
 
 uniform sampler2D sdfData;
 uniform int player;

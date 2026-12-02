@@ -845,7 +845,7 @@ modern_draw_scene :: proc(
 	gl.Enable(gl.DEPTH_TEST)
 	gl.DepthFunc(gl.LESS)
 	gl.Enable(gl.CULL_FACE)
-	gl.CullFace(gl.BACK) // proxy_box_vertices is CCW outward and the light's basis is right-handed
+	gl.CullFace(gl.BACK) // proxy_box_vertices is CCW outward, the light's basis right-handed (test_shadow_front_faces)
 	gl.Disable(gl.BLEND)
 	ray := v3_to_f32(-rig.key)
 	data_unit: c.int = DATA_TEXTURE_UNIT
@@ -876,8 +876,12 @@ modern_draw_scene :: proc(
 	// y = 0; its edge fades into pass 1's colour at the same row (viewportRows). The faded band writes depth too, so a
 	// body below y = 0 there would be cut by a plane that looks like background (the DB's bodies stand on the floor).
 	// Back faces culled: a camera below the floor (pitch reaches −π/2) sees the players, not the mat's underside.
-	// Depth test (LESS, write on), back-face culling and blending off as pass 2 left them: modern_mat.vs's CORNERS
-	// are CCW seen from +y, and the mat is opaque whatever raylib's blend mode.
+	// Set here, not inherited from pass 2, so the passes stay independent if pass 2 is ever reordered or cached.
+	gl.Enable(gl.DEPTH_TEST)
+	gl.DepthFunc(gl.LESS)
+	gl.Enable(gl.CULL_FACE)
+	gl.CullFace(gl.BACK) // modern_mat.vs's CORNERS are CCW seen from +y
+	gl.Disable(gl.BLEND) // opaque: independent of raylib's blend mode
 	rows := [2]f32{f32(viewport[1]), f32(viewport[3])}
 	key := v3_to_f32(rig.key)
 	mat_colour := v3_to_f32(theme.mat)

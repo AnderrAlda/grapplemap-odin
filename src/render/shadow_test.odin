@@ -8,6 +8,11 @@ import "core:testing"
 @(private = "file")
 SHADOW_TEST_EPS :: 1e-9
 
+// SHADOW_TEST_FAR_EPS bounds the f64 rounding of NDC for a pose 15 m from the origin (larger coordinates, so larger
+// absolute rounding than SHADOW_TEST_EPS).
+@(private = "file")
+SHADOW_TEST_FAR_EPS :: 1e-6
+
 @(private = "file")
 corners :: proc(box: Aabb) -> (out: [8]core.V3) {
 	for &c, i in out {
@@ -104,7 +109,7 @@ test_shadow_frustum_far_from_origin :: proc(t: ^testing.T) {
 		na := shadow_ndc(a.view_proj, c)
 		nb := shadow_ndc(b.view_proj, c + d)
 		for axis in 0 ..< 3 {
-			testing.expect(t, abs(na[axis] - nb[axis]) < 1e-6)
+			testing.expect(t, abs(na[axis] - nb[axis]) < SHADOW_TEST_FAR_EPS)
 		}
 	}
 }
@@ -122,7 +127,14 @@ test_shadow_frustum_turns_with_yaw :: proc(t: ^testing.T) {
 		na := shadow_ndc(a.view_proj, p)
 		nb := shadow_ndc(b.view_proj, rotate_dir(turn, p))
 		for axis in 0 ..< 3 {
-			testing.expectf(t, abs(na[axis] - nb[axis]) < 1e-9, "%v: %v vs %v", p, na, nb)
+			testing.expectf(
+				t,
+				abs(na[axis] - nb[axis]) < SHADOW_TEST_EPS,
+				"%v: %v vs %v",
+				p,
+				na,
+				nb,
+			)
 		}
 	}
 }
@@ -160,4 +172,45 @@ test_shadow_coord :: proc(t: ^testing.T) {
 	// Far to the side: outside the map, so lit.
 	_, _, inside = shadow_coord(f.view_proj, {40, 0, 0})
 	testing.expect(t, !inside)
+}
+
+@(test)
+test_shadow_front_faces :: proc(t: ^testing.T) {
+	// Pass 2 culls back faces (gl.CullFace(BACK), GL's default CCW front face): a proxy face whose outward normal
+	// points toward the light must project counter-clockwise (positive signed area in NDC xy), one facing away
+	// clockwise. Holds only if the light basis is right-handed: `y = x × z` would flip every face (`x = z × helper`
+	// would not: it negates x and y together, a half turn).
+	box := TEST_BOXES[0]
+	verts: [PROXY_BOX_VERTICES][3]f32
+	proxy_box_vertices(box, verts[:])
+	to64 :: proc(v: [3]f32) -> core.V3 {return {f64(v.x), f64(v.y), f64(v.z)}}
+	dirs := [?]core.V3 {
+		light_rig(Camera{orientation = {0.4, 0, 2.9}}).key,
+		light_rig(Camera{orientation = {-2.5, 0, 2.9}}).key,
+		{0, 1, 0},
+	}
+	for dir in dirs {
+		f := shadow_frustum(TEST_BOXES[:], dir)
+		toward, away := 0, 0
+		for tri in 0 ..< PROXY_BOX_VERTICES / 3 {
+			a, b, c := to64(verts[3 * tri]), to64(verts[3 * tri + 1]), to64(verts[3 * tri + 2])
+			n := cross(b - a, c - a) // outward (CCW seen from outside)
+			facing := n.x * dir.x + n.y * dir.y + n.z * dir.z
+			if abs(facing) < SHADOW_TEST_EPS {continue} 	// edge-on to the light
+			pa, pb, pc :=
+				shadow_ndc(f.view_proj, a), shadow_ndc(f.view_proj, b), shadow_ndc(f.view_proj, c)
+			area := (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)
+			testing.expectf(
+				t,
+				(area > 0) == (facing > 0),
+				"dir %v, triangle %d: area %v, facing %v",
+				dir,
+				tri,
+				area,
+				facing,
+			)
+			if facing > 0 {toward += 1} else {away += 1}
+		}
+		testing.expect(t, toward > 0 && away > 0)
+	}
 }
