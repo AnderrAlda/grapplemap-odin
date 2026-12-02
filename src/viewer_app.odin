@@ -86,6 +86,17 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		return EXIT_RENDER_ERROR
 	}
 	defer render.reference_destroy(&scene)
+	// The modern path is optional: if it fails to start the viewer falls back to the reference one (ADR 0008 d11).
+	modern: render.Modern_Renderer
+	modern_ok := true
+	if err := render.modern_init(&modern); err != .None {
+		fmt.eprintfln("warning: modern renderer: %v; using the reference path", err)
+		modern_ok = false
+	}
+	defer if modern_ok {
+		render.modern_destroy(&modern)
+	}
+	ui.viewer_set_style(&v, viewer_style(state), modern_ok)
 
 	codepoints := ui.font_codepoints(g)
 	defer delete(codepoints)
@@ -153,17 +164,33 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		// A minimised window can report a zero size: skip drawing (the clock keeps running), no NaN projection.
 		if w, h := rl.GetRenderWidth(), rl.GetRenderHeight(); w > 0 && h > 0 {
 			aspect := f64(w) / f64(h)
-			if err := render.draw_scene(
-				&scene,
-				shown,
-				cam,
-				aspect,
-				render.COLOR_BACKGROUND_WHITE,
-				.Quads,
-			); err != .None {
-				rl.EndDrawing()
-				fmt.eprintfln("error: draw: %v", err)
-				return EXIT_RENDER_ERROR
+			switch v.style {
+			case .Modern:
+				if err := render.modern_draw_scene(
+					&modern,
+					shown,
+					cam,
+					aspect,
+					render.THEMES[.Night],
+					true,
+				); err != .None {
+					rl.EndDrawing()
+					fmt.eprintfln("error: draw: %v", err)
+					return EXIT_RENDER_ERROR
+				}
+			case .Reference:
+				if err := render.draw_scene(
+					&scene,
+					shown,
+					cam,
+					aspect,
+					render.COLOR_BACKGROUND_WHITE,
+					.Quads,
+				); err != .None {
+					rl.EndDrawing()
+					fmt.eprintfln("error: draw: %v", err)
+					return EXIT_RENDER_ERROR
+				}
 			}
 		}
 		ui.hud_draw(font, &v, g, layout, mouse)

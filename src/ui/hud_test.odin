@@ -2,6 +2,7 @@ package ui
 
 import "app:core"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 
 @(private = "file")
@@ -197,8 +198,16 @@ test_hud_captures_mouse :: proc(t: ^testing.T) {
 
 @(test)
 test_hud_hints_follow_bindings :: proc(t: ^testing.T) {
-	s := hud_hints()
+	s := hud_hints(true)
 	testing.expect(t, len(s) > 0)
+	testing.expect(t, strings.contains(s, "V style"))
+	without := hud_hints(false)
+	testing.expect(t, !strings.contains(without, "V style"))
+	for b in BINDINGS {
+		if b.action != .Toggle_Style {
+			testing.expect(t, strings.contains(without, ACTION_HINTS[b.action]))
+		}
+	}
 	for b in BINDINGS {
 		testing.expect(t, key_label(b.key) != "?")
 	}

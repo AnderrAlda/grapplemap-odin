@@ -24,6 +24,8 @@ test_action_for :: proc(t: ^testing.T) {
 	testing.expect(t, ok && a == .Prev_Transition)
 	a, ok = action_for(.ESCAPE, false)
 	testing.expect(t, ok && a == .Back)
+	a, ok = action_for(.V, false)
+	testing.expect(t, ok && a == .Toggle_Style)
 	_, ok = action_for(.Q, false)
 	testing.expect(t, !ok)
 	for b in BINDINGS {
@@ -42,6 +44,8 @@ test_actions_from_names :: proc(t: ^testing.T) {
 		testing.expect_value(t, a[1], Action.Toggle_Swap)
 		testing.expect_value(t, a[2], Action.Next_Transition)
 	}
+	a, ok = actions_from_names("V", context.temp_allocator)
+	testing.expect(t, ok && len(a) == 1 && a[0] == .Toggle_Style)
 	a, ok = actions_from_names("", context.temp_allocator)
 	testing.expect(t, ok)
 	testing.expect_value(t, len(a), 0)

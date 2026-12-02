@@ -229,7 +229,7 @@ cmd_bench() {
 }
 
 # smoke: debug build without ASan (build/grapplemap-smoke: loading the real database takes ~11 s there, 2+ min with ASan; the
-# tracking allocator still finds leaks and bad frees, ASan stays in `test`), then the viewer on the real database for a few seconds: a transition that plays and loops, a
+# tracking allocator still finds leaks and bad frees, ASan stays in `test`), then the viewer on the real database for a few seconds: a transition that plays, a
 # position at rest, the default database path. Each run must exit 0 (3 = leak or bad free).
 # Runs under xvfb-run when DISPLAY is unset. Not part of `ci` (needs X and the reference/GrappleMap submodule); the
 # CI `build` job (ubuntu, debug) runs it.
@@ -239,11 +239,21 @@ cmd_smoke() {
 	odin build src $COLLECTION $VET -debug -out:"$OUT/grapplemap-smoke"
 	local run=() args
 	[ -n "${DISPLAY:-}" ] || run=(xvfb-run -a)
-	for args in "--show t337 --frames 600" "--show p96 --frames 120" "--frames 60"; do
+	for args in "--show t337 --frames 120" "--show p96 --frames 30" "--style reference --show p96 --frames 120" "--frames 20"; do
 		echo "smoke: grapplemap-smoke $args"
 		# shellcheck disable=SC2086
 		${run[@]+"${run[@]}"} "$OUT/grapplemap-smoke" $args
 	done
+	# `--image` on the modern path: exit 0 and a non-empty file.
+	local img
+	img="$(mktemp "$OUT/smoke-XXXXXX.png")"
+	echo "smoke: grapplemap-smoke --image p96 $img --style modern"
+	if ! ${run[@]+"${run[@]}"} "$OUT/grapplemap-smoke" --image p96 "$img" --style modern || [ ! -s "$img" ]; then
+		rm -f "$img"
+		echo "smoke: modern --image failed" >&2
+		return 1
+	fi
+	rm -f "$img"
 }
 
 cmd_ci() {

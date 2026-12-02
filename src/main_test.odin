@@ -346,6 +346,13 @@ test_parse_args_style :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.style, render.Render_Style.Modern)
 	testing.expect_value(t, image_style(&s), render.Render_Style.Modern)
 
+	s, ok = parse_args({"app", "--style", "reference", "--show", "p96"})
+	testing.expect(t, ok)
+	testing.expect_value(t, viewer_style(&s), render.Render_Style.Reference)
+	s, ok = parse_args({"app", "--show", "p96"})
+	testing.expect(t, ok)
+	testing.expect_value(t, viewer_style(&s), render.Render_Style.Modern)
+	testing.expect_value(t, image_style(&s), render.Render_Style.Reference)
 	s, ok = parse_args({"app", "--style", "reference", "--image", "p96", "out.png"})
 	testing.expect(t, ok)
 	testing.expect_value(t, image_style(&s), render.Render_Style.Reference)
