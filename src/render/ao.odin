@@ -38,8 +38,7 @@ ao_sphere :: proc(p, n, centre: core.V3, r: f64) -> f64 {
 	if c <= 0 {
 		return 0
 	}
-	u := clamp((l - r) / AO_MAX_DIST, 0, 1)
-	return min(c * (r / l) * (r / l), 1) * (1 - u * u * (3 - 2 * u))
+	return min(c * (r / l) * (r / l), 1) * (1 - math.smoothstep(0.0, AO_MAX_DIST, l - r))
 }
 
 // ao_cone_sphere is the sphere a round cone (`a`, `b`, radii `ra`, `rb`) occludes `p` with: centred at the point of
@@ -61,7 +60,7 @@ ao_prim_visibility :: proc(prim: Sdf_Prim, p, n: core.V3) -> f64 {
 		return 1 - ao_sphere(p, n, c, r)
 	case .Slab:
 		v := 1.0
-		for i in 0 ..< 3 {
+		for i in 0 ..< SDF_TEXEL_POINTS {
 			v *= 1 - ao_sphere(p, n, prim.p[i], prim.r[i])
 		}
 		return v

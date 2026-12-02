@@ -1,11 +1,17 @@
 package render
 
 import "app:core"
+import "core:math"
 import "core:testing"
 
 // AO_TEST_EPS bounds the f64 rounding of the analytic values below.
 @(private = "file")
 AO_TEST_EPS :: 1e-12
+
+// AO_TEST_SURFACE_EPS bounds the occlusion left on a primitive's own surface found by bisection (its sphere's centre
+// is behind the normal, so the exact value is 0; the bisection and the finite-difference normal add rounding).
+@(private = "file")
+AO_TEST_SURFACE_EPS :: 1e-9
 
 @(test)
 test_ao_sphere_far :: proc(t: ^testing.T) {
@@ -31,8 +37,8 @@ test_ao_sphere_analytic :: proc(t: ^testing.T) {
 	want := (r / l) * (r / l) * (1 - u * u * (3 - 2 * u))
 	testing.expect(t, abs(ao_sphere({}, {0, 1, 0}, {0, l, 0}, r) - want) < AO_TEST_EPS)
 	// At 60° from the normal: cos = 1/2 halves it.
-	n := core.V3{0, 0.5, 0.8660254037844386}
-	testing.expect(t, abs(ao_sphere({}, n, {0, l, 0}, r) - want / 2) < 1e-9)
+	n := core.V3{0, 0.5, math.sqrt(f64(3)) / 2}
+	testing.expect(t, abs(ao_sphere({}, n, {0, l, 0}, r) - want / 2) < AO_TEST_EPS)
 }
 
 @(test)
@@ -68,6 +74,71 @@ test_ao_cone_sphere :: proc(t: ^testing.T) {
 	c, r = ao_cone_sphere({3, 0, 0}, a, b, ra, rb)
 	testing.expect_value(t, c, b)
 	testing.expect_value(t, r, rb)
+	// Coincident ends (l2 = 0): t = 0, the first end's sphere, as modern_ao.glsl.
+	c, r = ao_cone_sphere({0.3, 0.2, 0}, a, a, ra, rb)
+	testing.expect_value(t, c, a)
+	testing.expect_value(t, r, ra)
+}
+
+// surface_point walks from `from` toward `to` (outside and inside `prim`) by bisection to its surface, and returns
+// it with the outward normal (central differences of sdf_prim_dist).
+@(private = "file")
+surface_point :: proc(prim: Sdf_Prim, from, to: core.V3) -> (p, n: core.V3) {
+	SURFACE_BISECTIONS :: 80
+	NORMAL_H :: 1e-6
+	lo, hi := from, to
+	for _ in 0 ..< SURFACE_BISECTIONS {
+		mid := (lo + hi) / 2
+		if sdf_prim_dist(prim, mid) > 0 {lo = mid} else {hi = mid}
+	}
+	p = (lo + hi) / 2
+	for axis in 0 ..< 3 {
+		e: core.V3
+		e[axis] = NORMAL_H
+		n[axis] = sdf_prim_dist(prim, p + e) - sdf_prim_dist(prim, p - e)
+	}
+	return p, normalize(n)
+}
+
+@(test)
+test_ao_prim_own_surface_uneven :: proc(t: ^testing.T) {
+	// The self-occlusion risk of the plan: a tapered cone and a slab with unequal corner radii must not darken their
+	// own surface either, wherever the normal tilts toward the thinner end.
+	cone := Sdf_Prim {
+		kind = .Round_Cone,
+		p    = {{0, 0, 0}, {0.4, 0, 0}, {}},
+		r    = {0.12, 0.05, 0},
+	}
+	slab := Sdf_Prim {
+		kind = .Slab,
+		p    = {{0, 0.3, 0}, {0.3, 0.3, 0}, {0, 0.3, 0.25}},
+		r    = {0.1, 0.15, 0.08},
+	}
+	Probe :: struct {
+		prim:     Sdf_Prim,
+		from, to: core.V3,
+	}
+	probes := [?]Probe {
+		{cone, {0.05, 1, 0}, {0.05, 0, 0}},
+		{cone, {0.2, 0.5, 0.5}, {0.2, 0, 0}},
+		{cone, {0.35, -1, 0}, {0.35, 0, 0}},
+		{slab, {0.1, 1, 0.08}, {0.1, 0.3, 0.08}},
+		{slab, {0.05, -1, 0.15}, {0.05, 0.3, 0.15}},
+		{slab, {0.2, 1, 0.03}, {0.2, 0.3, 0.03}},
+	}
+	for pr in probes {
+		p, n := surface_point(pr.prim, pr.from, pr.to)
+		v := ao_prim_visibility(pr.prim, p, n)
+		testing.expectf(
+			t,
+			v > 1 - AO_TEST_SURFACE_EPS,
+			"%v at %v (n %v): %v",
+			pr.prim.kind,
+			p,
+			n,
+			v,
+		)
+	}
 }
 
 @(test)

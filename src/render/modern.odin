@@ -35,8 +35,9 @@ MODERN_BODY_VS :: #load("shaders/modern_body.vs", string)
 MODERN_BODY_FS :: #load("shaders/modern_body.fs", string)
 @(private)
 MODERN_SHADOW_FS :: #load("shaders/modern_shadow.fs", string)
-// Chunks without a #version line, inserted by modern_shader_source after the #define block: the player's SDF and
-// proxy box (body and shadow passes) and the shadow map lookup (mat and body passes).
+// Chunks without a #version line, inserted by modern_shader_source after the #define block: the data texture
+// (`sdfTexel`; every program that reads it, before the chunks that do), the player's SDF and proxy box (body and
+// shadow passes), the shadow map lookup and the analytic AO (mat and body passes).
 @(private)
 MODERN_SDF_DATA_GLSL :: #load("shaders/modern_sdf_data.glsl", string)
 @(private)

@@ -2,8 +2,8 @@
 // Modern renderer, pass 4: raymarch one player's SDF inside its proxy box (ADR 0008 d1-d4, d7, d8). The distance is
 // `sdf_eval`'s formula (src/render/sdf.odin), read from `sdf_pack`'s data texture; the ray entry is
 // `ray_box_entry` + `march_start`, the edge alpha `aa_coverage` and the depth `frag_depth` (src/render/modern.odin),
-// their CPU mirrors. The SDF and its box (`sceneDist`, `sceneNormal`, `rayBox`; uniforms `sdfData`, `player`,
-// `boxMin`, `boxMax`) are modern_sdf.glsl over modern_sdf_data.glsl, the shadow lookup (`shadowFactor`)
+// their CPU mirrors. The SDF and its box (`sceneDist`, `sceneNormal`, `rayBox`; uniforms `player`, `boxMin`,
+// `boxMax`) are modern_sdf.glsl over modern_sdf_data.glsl (`sdfData`), the shadow lookup (`shadowFactor`)
 // modern_shadow_lookup.glsl and the AO over both players (`aoFactor`) modern_ao.glsl, all inserted by
 // `modern_shader_source` after the #define block.
 
