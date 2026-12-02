@@ -248,9 +248,11 @@ cmd_smoke() {
 	local img
 	img="$(mktemp "$OUT/smoke-XXXXXX.png")"
 	echo "smoke: grapplemap-smoke --image p96 $img --style modern"
-	${run[@]+"${run[@]}"} "$OUT/grapplemap-smoke" --image p96 "$img" --style modern
-	local rc=$?
-	[ $rc -eq 0 ] && [ -s "$img" ] || { rm -f "$img"; echo "smoke: modern --image failed" >&2; return 1; }
+	if ! ${run[@]+"${run[@]}"} "$OUT/grapplemap-smoke" --image p96 "$img" --style modern || [ ! -s "$img" ]; then
+		rm -f "$img"
+		echo "smoke: modern --image failed" >&2
+		return 1
+	fi
 	rm -f "$img"
 }
 

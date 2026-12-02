@@ -21,7 +21,7 @@ EXIT_LOAD_ERROR :: 4 // the database was read but is not valid
 EXIT_IO_ERROR :: 5 // the database could not be read (`--load`, or the default one with `--show`/`--image`)
 EXIT_USAGE_ERROR :: 6 // bad command line (e.g. `--load` without a file, `--show` of an unknown entity)
 EXIT_RENDER_ERROR :: 7 // no GL context, the renderer failed to start or the render failed (`--image`, window)
-USAGE :: "usage: grapplemap [--headless] [--frames N] [--load <file>] [--show <entity>]\n       grapplemap --image <entity> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>] [--style modern|reference]"
+USAGE :: "usage: grapplemap [--headless] [--frames N] [--load <file>] [--show <entity>] [--style modern|reference]\n       grapplemap --image <entity> <out.png> [--size WxH] [--heading N|E|S|W] [--mirror] [--swap] [--load <file>] [--style modern|reference]"
 BACKGROUND :: rl.Color{24, 26, 32, 255}
 
 // App_State holds all mutable application state; it is passed explicitly.
