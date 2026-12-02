@@ -31,13 +31,18 @@ MODERN_SOURCES := [?]string {
 	MODERN_MAT_FS,
 	MODERN_BODY_VS,
 	MODERN_BODY_FS,
+	MODERN_SHADOW_FS,
 }
+
+// MODERN_CHUNKS are the GLSL chunks modern_shader_source inserts (no #version line).
+@(private = "file", rodata)
+MODERN_CHUNKS := [?]string{MODERN_SDF_GLSL, MODERN_SHADOW_LOOKUP_GLSL}
 
 @(test)
 test_modern_shader_source :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	for raw in MODERN_SOURCES {
-		src, err := modern_shader_source(raw, context.temp_allocator)
+		src, err := modern_shader_source(raw, allocator = context.temp_allocator)
 		testing.expect(t, err == nil)
 		// #version stays the first line; the defines follow it and the original body is kept.
 		testing.expect(t, strings.has_prefix(src, "#version 330\n#define "))
@@ -71,6 +76,30 @@ test_modern_shader_source :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+@(test)
+test_modern_shader_source_chunks :: proc(t: ^testing.T) {
+	// Chunks go after the #define block, in order, before the source's body; they carry no #version of their own.
+	defer free_all(context.temp_allocator)
+	for chunk in MODERN_CHUNKS {
+		testing.expect(
+			t,
+			!strings.has_prefix(chunk, "#version") && !strings.contains(chunk, "\n#version"),
+		)
+	}
+	src, err := modern_shader_source(
+		"#version 330\nBODY\n",
+		{"CHUNK_A\n", "CHUNK_B\n"},
+		context.temp_allocator,
+	)
+	testing.expect(t, err == nil)
+	last_define := strings.last_index(src, "#define ")
+	a := strings.index(src, "CHUNK_A")
+	b := strings.index(src, "CHUNK_B")
+	body := strings.index(src, "BODY")
+	testing.expect(t, last_define >= 0 && last_define < a && a < b && b < body)
+	testing.expect(t, strings.has_suffix(src, "CHUNK_A\nCHUNK_B\nBODY\n"))
 }
 
 @(test)
@@ -134,18 +163,13 @@ test_modern_glsl_no_literal_constants :: proc(t: ^testing.T) {
 	// are skipped (STRUCTURAL_LITERALS); `vec2` or `2.0` never match `2` (contains_token).
 	defer free_all(context.temp_allocator)
 	buf: [64]u8
-	for src in MODERN_SOURCES {
+	all_sources := [?][]string{MODERN_SOURCES[:], MODERN_CHUNKS[:]}
+	for sources in all_sources do for src in sources {
 		code := strip_line_comments(src, context.temp_allocator)
 		for d in MODERN_GLSL_DEFINES {
 			text := glsl_define_value(buf[:], d)
 			if is_structural_literal(text) {continue}
-			testing.expectf(
-				t,
-				!contains_token(code, text),
-				"GLSL hard-codes %s (%s)",
-				text,
-				d.name,
-			)
+			testing.expectf(t, !contains_token(code, text), "GLSL hard-codes %s (%s)", text, d.name)
 		}
 	}
 }
@@ -270,10 +294,13 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(string(MODERN_BG_VS), "gl_VertexID"))
 	testing.expect(t, !strings.contains(string(MODERN_BG_VS), "\nin "))
 	// Every body uniform is declared in one of the body shaders; the proxy's position attribute in the vertex one.
-	body := strings.concatenate({MODERN_BODY_VS, MODERN_BODY_FS}, context.temp_allocator)
+	body := strings.concatenate(
+		{MODERN_BODY_VS, MODERN_SDF_GLSL, MODERN_SHADOW_LOOKUP_GLSL, MODERN_BODY_FS},
+		context.temp_allocator,
+	)
 	for name in BODY_UNIFORM_NAMES {
 		found := false
-		for decl in ([]string{"float", "vec3", "vec4", "mat4", "int", "sampler2D"}) {
+		for decl in ([]string{"float", "vec3", "vec4", "mat4", "int", "sampler2D", "sampler2DShadow"}) {
 			want := strings.concatenate(
 				{"uniform ", decl, " ", string(name), ";"},
 				context.temp_allocator,
@@ -291,10 +318,13 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 	)
 	free_all(context.temp_allocator)
 	// Every mat uniform is declared in one of the mat shaders; the quad comes from gl_VertexID (no attributes).
-	mat := strings.concatenate({MODERN_MAT_VS, MODERN_MAT_FS}, context.temp_allocator)
+	mat := strings.concatenate(
+		{MODERN_MAT_VS, MODERN_SHADOW_LOOKUP_GLSL, MODERN_MAT_FS},
+		context.temp_allocator,
+	)
 	for name in MAT_UNIFORM_NAMES {
 		found := false
-		for decl in ([]string{"vec2", "vec3", "vec4", "mat4"}) {
+		for decl in ([]string{"vec2", "vec3", "vec4", "mat4", "sampler2DShadow"}) {
 			want := strings.concatenate(
 				{"uniform ", decl, " ", string(name), ";"},
 				context.temp_allocator,
@@ -310,6 +340,22 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 		testing.expectf(t, glsl_uses(MODERN_MAT_FS, name), "modern_mat.fs ignores %s", name)
 	}
 	testing.expect(t, !strings.contains(MODERN_MAT_VS, "\nin "))
+	// The shadow program: modern_body.vs + the SDF chunk + modern_shadow.fs.
+	shadow := strings.concatenate(
+		{MODERN_BODY_VS, MODERN_SDF_GLSL, MODERN_SHADOW_FS},
+		context.temp_allocator,
+	)
+	for name in SHADOW_UNIFORM_NAMES {
+		found := false
+		for decl in ([]string{"vec3", "mat4", "int", "sampler2D"}) {
+			want := strings.concatenate(
+				{"uniform ", decl, " ", string(name), ";"},
+				context.temp_allocator,
+			)
+			found ||= strings.contains(shadow, want)
+		}
+		testing.expectf(t, found, "shadow shaders lack uniform %s", name)
+	}
 	free_all(context.temp_allocator)
 }
 

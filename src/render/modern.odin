@@ -10,9 +10,10 @@ import gl "vendor:OpenGL"
 import rl "vendor:raylib"
 import "vendor:raylib/rlgl"
 
-// Modern render path (ADR 0008; phase 4 spec, `modern.odin`): pass 1 (gradient background), pass 3 (the procedural
-// tatami) and pass 4 (opaque players: each player's proxy box raymarching its SDF from the per-frame data texture),
-// with alpha-to-coverage edges when `aa` is on (ADR 0008 d8). Shadows (pass 2) and AO are #237's next PRs.
+// Modern render path (ADR 0008; phase 4 spec, `modern.odin`): pass 1 (gradient background), pass 2 (the shadow map:
+// both players' SDFs marched from the key, shadow.odin), pass 3 (the procedural tatami) and pass 4 (opaque players:
+// each player's proxy box raymarching its SDF from the per-frame data texture), with alpha-to-coverage edges when `aa`
+// is on (ADR 0008 d8). Passes 3 and 4 sample the shadow map with PCF. AO is #237's next PR.
 
 // Render_Style picks the render path: `.Reference` = the original's look (reference.odin), `.Modern` = this file.
 Render_Style :: enum {
@@ -32,6 +33,14 @@ MODERN_MAT_FS :: #load("shaders/modern_mat.fs", string)
 MODERN_BODY_VS :: #load("shaders/modern_body.vs", string)
 @(private)
 MODERN_BODY_FS :: #load("shaders/modern_body.fs", string)
+@(private)
+MODERN_SHADOW_FS :: #load("shaders/modern_shadow.fs", string)
+// Chunks without a #version line, inserted by modern_shader_source after the #define block: the player's SDF and
+// proxy box (body and shadow passes) and the shadow map lookup (mat and body passes).
+@(private)
+MODERN_SDF_GLSL :: #load("shaders/modern_sdf.glsl", string)
+@(private)
+MODERN_SHADOW_LOOKUP_GLSL :: #load("shaders/modern_shadow_lookup.glsl", string)
 
 // Uniform names shared with the GLSL (test_modern_shader_names_match keeps them in sync).
 @(private)
@@ -55,23 +64,55 @@ Body_Uniform :: enum {
 	Light_Strength,
 	Aa,
 	Pixel_Scale,
+	Shadow_Map,
+	Shadow_View_Proj,
 }
 
 @(private, rodata)
 BODY_UNIFORM_NAMES := [Body_Uniform]cstring {
-	.Mvp            = "mvp",
-	.Data           = "sdfData",
-	.Player         = "player",
-	.Eye            = "eye",
-	.Forward        = "camForward",
-	.Box_Min        = "boxMin",
-	.Box_Max        = "boxMax",
-	.Key_Dir        = "keyDir",
-	.Fill_Dir       = "fillDir",
-	.Rim_Dir        = "rimDir",
-	.Light_Strength = "lightStrength",
-	.Aa             = "aa",
-	.Pixel_Scale    = "pixelScale",
+	.Mvp              = "mvp",
+	.Data             = "sdfData",
+	.Player           = "player",
+	.Eye              = "eye",
+	.Forward          = "camForward",
+	.Box_Min          = "boxMin",
+	.Box_Max          = "boxMax",
+	.Key_Dir          = "keyDir",
+	.Fill_Dir         = "fillDir",
+	.Rim_Dir          = "rimDir",
+	.Light_Strength   = "lightStrength",
+	.Aa               = "aa",
+	.Pixel_Scale      = "pixelScale",
+	.Shadow_Map       = UNIFORM_SHADOW_MAP,
+	.Shadow_View_Proj = UNIFORM_SHADOW_VIEW_PROJ,
+}
+
+// The shadow lookup's uniforms (modern_shadow_lookup.glsl), in both the mat and the body programs.
+@(private)
+UNIFORM_SHADOW_MAP :: "shadowMap"
+@(private)
+UNIFORM_SHADOW_VIEW_PROJ :: "shadowViewProj"
+
+// Shadow_Uniform names modern_shadow's uniforms (modern_body.vs + the SDF chunk + modern_shadow.fs);
+// SHADOW_UNIFORM_NAMES are their GLSL names (test_modern_shader_names_match).
+@(private)
+Shadow_Uniform :: enum {
+	Mvp,
+	Data,
+	Player,
+	Box_Min,
+	Box_Max,
+	Ray,
+}
+
+@(private, rodata)
+SHADOW_UNIFORM_NAMES := [Shadow_Uniform]cstring {
+	.Mvp     = "mvp",
+	.Data    = "sdfData",
+	.Player  = "player",
+	.Box_Min = "boxMin",
+	.Box_Max = "boxMax",
+	.Ray     = "shadowRay",
 }
 
 // Mat_Uniform names modern_mat's uniforms; MAT_UNIFORM_NAMES are their GLSL names (test_modern_shader_names_match).
@@ -85,6 +126,8 @@ Mat_Uniform :: enum {
 	Background_Top,
 	Background_Bottom,
 	Viewport_Rows,
+	Shadow_Map,
+	Shadow_View_Proj,
 }
 
 @(private, rodata)
@@ -97,6 +140,8 @@ MAT_UNIFORM_NAMES := [Mat_Uniform]cstring {
 	.Background_Top    = UNIFORM_BACKGROUND_TOP,
 	.Background_Bottom = UNIFORM_BACKGROUND_BOTTOM,
 	.Viewport_Rows     = "viewportRows",
+	.Shadow_Map        = UNIFORM_SHADOW_MAP,
+	.Shadow_View_Proj  = UNIFORM_SHADOW_VIEW_PROJ,
 }
 
 // The mat (pass 3, metres): a finite square of half-size MAT_HALF_SIZE centred on the origin (it does not follow the
@@ -138,9 +183,22 @@ MODERN_DATA_WIDTH :: SDF_TEXELS_PER_PRIM
 MODERN_DATA_HEIGHT :: core.PLAYER_COUNT * SDF_PRIMS_PER_PLAYER
 #assert(MODERN_DATA_WIDTH * MODERN_DATA_HEIGHT * SDF_FLOATS_PER_TEXEL == SDF_PACK_FLOATS)
 
-// DATA_TEXTURE_UNIT is the texture unit the data texture is bound to for the body pass (`sdfData` samples it).
+// DATA_TEXTURE_UNIT is the texture unit the data texture is bound to for the body and shadow passes (`sdfData`);
+// SHADOW_TEXTURE_UNIT is the shadow map's for the mat and body passes (`shadowMap`).
 @(private)
 DATA_TEXTURE_UNIT :: 0
+@(private)
+SHADOW_TEXTURE_UNIT :: 1
+
+// SHADOW_BIAS and SHADOW_NORMAL_OFFSET (m) move a receiver toward the light and along its normal before the lookup,
+// so a surface does not shadow itself (acne) and contact shadows do not detach (peter-panning: the smaller the
+// better). SHADOW_PCF_RADIUS: the PCF grid is (2·radius + 1)² texel-spaced taps. Tuned on screen (#237 PR 2).
+@(private)
+SHADOW_BIAS :: 0.005
+@(private)
+SHADOW_NORMAL_OFFSET :: 0.01
+@(private)
+SHADOW_PCF_RADIUS :: 1
 
 // FULLSCREEN_TRIANGLE_VERTICES: a background pass is one triangle covering the viewport (modern_bg.vs).
 @(private)
@@ -186,6 +244,9 @@ MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"TATAMI_SEAM_WIDTH", TATAMI_SEAM_WIDTH, false},
 	{"MAT_MIN_FOOTPRINT", MAT_MIN_FOOTPRINT, false},
 	{"MAT_VERTICES", MAT_VERTICES, true},
+	{"SHADOW_BIAS", SHADOW_BIAS, false},
+	{"SHADOW_NORMAL_OFFSET", SHADOW_NORMAL_OFFSET, false},
+	{"SHADOW_PCF_RADIUS", SHADOW_PCF_RADIUS, true},
 }
 
 // glsl_define_value writes `d.value` as GLSL source into `buf`: an int, or the shortest f64 round-trip text with a
@@ -204,10 +265,12 @@ glsl_define_value :: proc(buf: []u8, d: Glsl_Define) -> string {
 	return s
 }
 
-// modern_shader_source returns `src` with one `#define` per MODERN_GLSL_DEFINES entry inserted after its first line
-// (the `#version` line, which must stay first). Allocated with `allocator`.
+// modern_shader_source returns `src` with one `#define` per MODERN_GLSL_DEFINES entry, then each of `chunks` in order
+// (GLSL without a #version line, e.g. MODERN_SDF_GLSL), inserted after its first line (the `#version` line, which must
+// stay first). Allocated with `allocator`.
 modern_shader_source :: proc(
 	src: string,
+	chunks: []string = nil,
 	allocator := context.allocator,
 ) -> (
 	out: string,
@@ -228,6 +291,9 @@ modern_shader_source :: proc(
 			write(&b, piece, &want, &wrote)
 		}
 	}
+	for chunk in chunks {
+		write(&b, chunk, &want, &wrote)
+	}
 	write(&b, src[nl + 1:], &want, &wrote)
 	if wrote != want {
 		strings.builder_destroy(&b)
@@ -242,6 +308,7 @@ Modern_Error :: enum {
 	Shader_Interface, // a uniform or vertex attribute of the GLSL is missing
 	Gl_Procs, // raylib's context gave no address for a GL function this file calls directly
 	Data_Texture, // the RGBA32F data texture could not be made or updated
+	Shadow_Map, // the shadow map's depth texture or framebuffer could not be made (incomplete)
 	Out_Of_Memory,
 }
 
@@ -256,14 +323,23 @@ Modern_Renderer :: struct {
 	loc_mat:       [Mat_Uniform]c.int,
 	body_shader:   rl.Shader,
 	loc_body:      [Body_Uniform]c.int,
+	shadow_shader: rl.Shader,
+	loc_shadow:    [Shadow_Uniform]c.int,
+	shadow_fbo:    u32, // depth only: shadow_map attached, no colour buffer
+	shadow_map:    u32, // SHADOW_MAP_SIZE² DEPTH_COMPONENT24 with GL_COMPARE_REF_TO_TEXTURE
 	empty_vao:     u32, // core profile needs a bound VAO even for a draw without attributes
 	proxy_vao:     u32,
 	proxy_vbo:     u32,
 	data_texture:  u32,
 	scene:         Sdf_Scene,
 	packed:        [SDF_PACK_FLOATS]f32,
-	proxy:         [core.PLAYER_COUNT * PROXY_BOX_VERTICES][3]f32,
+	proxy:         [PROXY_BOXES * PROXY_BOX_VERTICES][3]f32,
 }
+
+// PROXY_BOXES: the proxy VBO holds each player's box twice, as pass 4 draws it (grown by proxy_aa_margin with aa) and
+// then as pass 2 does (sdf_player_bounds), so one upload per frame serves both passes.
+@(private)
+PROXY_BOXES :: 2 * core.PLAYER_COUNT
 
 @(private = "file")
 modern_set_proc_address :: proc(p: rawptr, name: cstring) {
@@ -283,21 +359,23 @@ gl_clear_errors :: proc() {
 	}
 }
 
-// modern_load_shader compiles `vs`/`fs` with the define block. Returns a zero shader on failure.
+// modern_load_shader compiles `vs`/`fs` with the define block, `fs` also with `fs_chunks` (modern_shader_source).
+// Returns a zero shader on failure.
 @(private = "file")
 modern_load_shader :: proc(
 	vs, fs: string,
+	fs_chunks: []string,
 	allocator: mem.Allocator,
 ) -> (
 	shader: rl.Shader,
 	err: Modern_Error,
 ) {
-	vs_src, vs_err := modern_shader_source(vs, allocator)
+	vs_src, vs_err := modern_shader_source(vs, nil, allocator)
 	if vs_err != nil {
 		return {}, .Out_Of_Memory
 	}
 	defer delete(vs_src, allocator)
-	fs_src, fs_err := modern_shader_source(fs, allocator)
+	fs_src, fs_err := modern_shader_source(fs, fs_chunks, allocator)
 	if fs_err != nil {
 		return {}, .Out_Of_Memory
 	}
@@ -354,6 +432,14 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 		rawptr(gl.impl_BufferSubData),
 		rawptr(gl.impl_VertexAttribPointer),
 		rawptr(gl.impl_EnableVertexAttribArray),
+		rawptr(gl.impl_GenFramebuffers),
+		rawptr(gl.impl_DeleteFramebuffers),
+		rawptr(gl.impl_BindFramebuffer),
+		rawptr(gl.impl_FramebufferTexture2D),
+		rawptr(gl.impl_CheckFramebufferStatus),
+		rawptr(gl.impl_DrawBuffers),
+		rawptr(gl.impl_ReadBuffer),
+		rawptr(gl.impl_Viewport),
 	}
 	for p in procs {
 		if p == nil {
@@ -362,7 +448,7 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 	}
 
 	err: Modern_Error
-	r.bg_shader, err = modern_load_shader(MODERN_BG_VS, MODERN_BG_FS, allocator)
+	r.bg_shader, err = modern_load_shader(MODERN_BG_VS, MODERN_BG_FS, nil, allocator)
 	if err != .None {
 		return err
 	}
@@ -373,7 +459,12 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 		return .Shader_Interface
 	}
 
-	r.mat_shader, err = modern_load_shader(MODERN_MAT_VS, MODERN_MAT_FS, allocator)
+	r.mat_shader, err = modern_load_shader(
+		MODERN_MAT_VS,
+		MODERN_MAT_FS,
+		{MODERN_SHADOW_LOOKUP_GLSL},
+		allocator,
+	)
 	if err != .None {
 		modern_destroy(r)
 		return err
@@ -386,7 +477,12 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 		}
 	}
 
-	r.body_shader, err = modern_load_shader(MODERN_BODY_VS, MODERN_BODY_FS, allocator)
+	r.body_shader, err = modern_load_shader(
+		MODERN_BODY_VS,
+		MODERN_BODY_FS,
+		{MODERN_SDF_GLSL, MODERN_SHADOW_LOOKUP_GLSL},
+		allocator,
+	)
 	if err != .None {
 		modern_destroy(r)
 		return err
@@ -400,6 +496,30 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 	}
 	attrib := rl.GetShaderLocationAttrib(r.body_shader, ATTRIB_POSITION)
 	if attrib < 0 {
+		modern_destroy(r)
+		return .Shader_Interface
+	}
+
+	// Pass 2 rasterises the same proxy VAO with modern_body.vs, so its position attribute must share the location
+	// (raylib binds `vertexPosition` to a fixed location before linking; checked rather than assumed).
+	r.shadow_shader, err = modern_load_shader(
+		MODERN_BODY_VS,
+		MODERN_SHADOW_FS,
+		{MODERN_SDF_GLSL},
+		allocator,
+	)
+	if err != .None {
+		modern_destroy(r)
+		return err
+	}
+	for name, u in SHADOW_UNIFORM_NAMES {
+		r.loc_shadow[u] = rl.GetShaderLocation(r.shadow_shader, name)
+		if r.loc_shadow[u] < 0 {
+			modern_destroy(r)
+			return .Shader_Interface
+		}
+	}
+	if rl.GetShaderLocationAttrib(r.shadow_shader, ATTRIB_POSITION) != attrib {
 		modern_destroy(r)
 		return .Shader_Interface
 	}
@@ -454,13 +574,72 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 		modern_destroy(r)
 		return .Data_Texture
 	}
+	if !shadow_map_init(r) {
+		modern_destroy(r)
+		return .Shadow_Map
+	}
 	return .None
+}
+
+// shadow_map_init makes the shadow map: a SHADOW_MAP_SIZE² `DEPTH_COMPONENT24` texture through vendor:OpenGL (not
+// raylib's rlLoadTextureDepth, which sets neither the compare mode nor LINEAR), compared with
+// `GL_COMPARE_REF_TO_TEXTURE`/`LEQUAL` so `sampler2DShadow` returns how lit a tap is and LINEAR filtering makes each
+// tap a bilinear 2×2 compare; and a framebuffer with only that depth attachment (draw and read buffers NONE). The
+// texture and framebuffer bindings are restored. False when either cannot be made or the framebuffer is incomplete.
+@(private = "file")
+shadow_map_init :: proc(r: ^Modern_Renderer) -> bool {
+	gl_clear_errors()
+	gl.GenTextures(1, &r.shadow_map)
+	gl.GenFramebuffers(1, &r.shadow_fbo)
+	if r.shadow_map == 0 || r.shadow_fbo == 0 {
+		return false
+	}
+	prev_tex, prev_draw, prev_read: i32
+	gl.GetIntegerv(gl.TEXTURE_BINDING_2D, &prev_tex)
+	gl.GetIntegerv(gl.DRAW_FRAMEBUFFER_BINDING, &prev_draw)
+	gl.GetIntegerv(gl.READ_FRAMEBUFFER_BINDING, &prev_read)
+	defer {
+		gl.BindTexture(gl.TEXTURE_2D, u32(prev_tex))
+		gl.BindFramebuffer(gl.DRAW_FRAMEBUFFER, u32(prev_draw))
+		gl.BindFramebuffer(gl.READ_FRAMEBUFFER, u32(prev_read))
+	}
+	gl.BindTexture(gl.TEXTURE_2D, r.shadow_map)
+	gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+	gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+	gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+	gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+	gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE)
+	gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL)
+	gl.TexImage2D(
+		gl.TEXTURE_2D,
+		0,
+		gl.DEPTH_COMPONENT24,
+		SHADOW_MAP_SIZE,
+		SHADOW_MAP_SIZE,
+		0,
+		gl.DEPTH_COMPONENT,
+		gl.UNSIGNED_INT,
+		nil,
+	)
+	gl.BindFramebuffer(gl.FRAMEBUFFER, r.shadow_fbo)
+	gl.FramebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, r.shadow_map, 0)
+	none := u32(gl.NONE)
+	gl.DrawBuffers(1, &none)
+	gl.ReadBuffer(gl.NONE)
+	complete := gl.CheckFramebufferStatus(gl.FRAMEBUFFER) == gl.FRAMEBUFFER_COMPLETE
+	return complete && gl.GetError() == gl.NO_ERROR
 }
 
 // modern_destroy releases the GL objects and the shaders. Safe on a partly initialised renderer.
 modern_destroy :: proc(r: ^Modern_Renderer) {
 	if r.data_texture != 0 {
 		gl.DeleteTextures(1, &r.data_texture)
+	}
+	if r.shadow_fbo != 0 {
+		gl.DeleteFramebuffers(1, &r.shadow_fbo)
+	}
+	if r.shadow_map != 0 {
+		gl.DeleteTextures(1, &r.shadow_map)
 	}
 	if r.empty_vao != 0 {
 		gl.DeleteVertexArrays(1, &r.empty_vao)
@@ -480,6 +659,9 @@ modern_destroy :: proc(r: ^Modern_Renderer) {
 	if r.body_shader.id != 0 {
 		rl.UnloadShader(r.body_shader)
 	}
+	if r.shadow_shader.id != 0 {
+		rl.UnloadShader(r.shadow_shader)
+	}
 	r^ = {}
 }
 
@@ -495,6 +677,9 @@ Gl_Saved_State :: struct {
 	depth_mask:                                               bool,
 	color_mask:                                               [4]bool,
 	depth_func, cull_face, active_texture, texture, vao, vbo: i32,
+	shadow_texture:                                           i32, // SHADOW_TEXTURE_UNIT's binding
+	draw_fbo, read_fbo:                                       i32, // the window's (0) or BeginTextureMode's
+	viewport:                                                 [4]i32,
 }
 
 @(private = "file")
@@ -508,11 +693,24 @@ gl_save_state :: proc() -> (s: Gl_Saved_State) {
 	gl.GetIntegerv(gl.DEPTH_FUNC, &s.depth_func)
 	gl.GetIntegerv(gl.CULL_FACE_MODE, &s.cull_face)
 	gl.GetIntegerv(gl.ACTIVE_TEXTURE, &s.active_texture)
+	gl.ActiveTexture(gl.TEXTURE0 + SHADOW_TEXTURE_UNIT)
+	gl.GetIntegerv(gl.TEXTURE_BINDING_2D, &s.shadow_texture)
 	gl.ActiveTexture(gl.TEXTURE0 + DATA_TEXTURE_UNIT) // `texture` is the data texture unit's binding
 	gl.GetIntegerv(gl.TEXTURE_BINDING_2D, &s.texture)
+	gl.GetIntegerv(gl.DRAW_FRAMEBUFFER_BINDING, &s.draw_fbo)
+	gl.GetIntegerv(gl.READ_FRAMEBUFFER_BINDING, &s.read_fbo)
+	gl.GetIntegerv(gl.VIEWPORT, &s.viewport[0])
 	gl.GetIntegerv(gl.VERTEX_ARRAY_BINDING, &s.vao)
 	gl.GetIntegerv(gl.ARRAY_BUFFER_BINDING, &s.vbo)
 	return
+}
+
+// gl_restore_target binds the saved draw and read framebuffers and viewport again (after pass 2's shadow framebuffer).
+@(private = "file")
+gl_restore_target :: proc(s: Gl_Saved_State) {
+	gl.BindFramebuffer(gl.DRAW_FRAMEBUFFER, u32(s.draw_fbo))
+	gl.BindFramebuffer(gl.READ_FRAMEBUFFER, u32(s.read_fbo))
+	gl.Viewport(s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3])
 }
 
 @(private = "file")
@@ -534,22 +732,28 @@ gl_restore_state :: proc(s: Gl_Saved_State) {
 	gl.ColorMask(s.color_mask[0], s.color_mask[1], s.color_mask[2], s.color_mask[3])
 	gl.DepthFunc(u32(s.depth_func))
 	gl.CullFace(u32(s.cull_face))
-	gl.BindTexture(gl.TEXTURE_2D, u32(s.texture))
+	gl.BindTexture(gl.TEXTURE_2D, u32(s.texture)) // DATA_TEXTURE_UNIT, active since gl_save_state
+	gl.ActiveTexture(gl.TEXTURE0 + SHADOW_TEXTURE_UNIT)
+	gl.BindTexture(gl.TEXTURE_2D, u32(s.shadow_texture))
 	gl.ActiveTexture(u32(s.active_texture))
+	gl_restore_target(s)
 	gl.BindVertexArray(u32(s.vao))
 	gl.BindBuffer(gl.ARRAY_BUFFER, u32(s.vbo))
 }
 
 // modern_draw_scene draws `pos` in the modern look with `theme`, seen by `cam` with `aspect`, after rebuilding the SDF
-// scene and uploading it to the data texture: pass 1, the gradient background (no depth), pass 3, the mat (back faces
-// culled, so it is hidden from below; depth test `GL_LESS` and write on; the same `mvp` as the bodies; blending off),
-// then pass 4, each player's proxy box (back faces only, depth test `GL_LESS` and write on, blending off; the
-// fragment writes the hit's depth).
+// scene and uploading it to the data texture: pass 1, the gradient background (no depth); pass 2, the shadow map
+// (each player's `sdf_player_bounds` box from the key, `shadow_frustum`, into the depth-only framebuffer, then the
+// caller's framebuffer and viewport again); pass 3, the mat (back faces culled, so it is hidden from below; depth
+// test `GL_LESS` and write on; the same `mvp` as the bodies; blending off); then pass 4, each player's proxy box (back
+// faces only, depth test `GL_LESS` and write on, blending off; the fragment writes the hit's depth). Passes 3 and 4
+// darken the key by the shadow map with PCF (SHADOW_TEXTURE_UNIT).
 // `aa` on (a window with MSAA; ADR 0008 d8) = alpha-to-coverage on and a near miss within one pixel footprint writes
 // its coverage (`aa_coverage`), the boxes grown by `proxy_aa_margin`; `aa` off (offscreen) = every miss discarded.
 // Call between `BeginDrawing`/`EndDrawing` or `BeginTextureMode`/`EndTextureMode`; raylib's batch is flushed first and
 // the GL state it changes (culling and cull face, depth test/func/mask, colour mask, alpha-to-coverage, blending,
-// active texture, texture, VAO and array-buffer bindings) restored. An empty viewport (height 0, e.g. a minimised
+// active texture, the data and shadow units' textures, VAO and array-buffer bindings, draw and read framebuffers,
+// viewport) restored. An empty viewport (height 0, e.g. a minimised
 // window) draws the background only.
 modern_draw_scene :: proc(
 	r: ^Modern_Renderer,
@@ -612,15 +816,68 @@ modern_draw_scene :: proc(
 	mvp := mat_mul(projection(cam, aspect), model_view(cam))
 	strength := [4]f32{f32(theme.key), f32(theme.fill), f32(theme.rim), f32(theme.ambient)}
 
+	// Proxy boxes: pass 4's (grown by proxy_aa_margin with aa) then pass 2's (sdf_player_bounds), one upload.
+	pixel_scale := pixel_footprint_scale(cam.fov, f64(viewport[3]))
+	eye := camera_eye(cam)
+	boxes, casters: [core.PLAYER_COUNT]Aabb
+	for p in 0 ..< core.PLAYER_COUNT {
+		casters[p] = sdf_player_bounds(r.scene, p)
+		boxes[p] = casters[p]
+		if aa {
+			m := proxy_aa_margin(boxes[p], eye, pixel_scale)
+			boxes[p].min -= {m, m, m}
+			boxes[p].max += {m, m, m}
+		}
+		proxy_box_vertices(boxes[p], r.proxy[p * PROXY_BOX_VERTICES:][:PROXY_BOX_VERTICES])
+		shadow_slot := (core.PLAYER_COUNT + p) * PROXY_BOX_VERTICES
+		proxy_box_vertices(casters[p], r.proxy[shadow_slot:][:PROXY_BOX_VERTICES])
+	}
+	gl.BindBuffer(gl.ARRAY_BUFFER, r.proxy_vbo)
+	gl.BufferSubData(gl.ARRAY_BUFFER, 0, size_of(r.proxy), &r.proxy[0])
+
+	// Pass 2: the shadow map. Each player's box seen from the key, front faces only (the light is orthographic: a
+	// front face is the ray's entry), depth test and write on, into the depth-only framebuffer; then the caller's
+	// framebuffer and viewport again (a window, or BeginTextureMode's target in render_image_modern).
+	frustum := shadow_frustum(casters[:], rig.key)
+	gl.BindFramebuffer(gl.FRAMEBUFFER, r.shadow_fbo)
+	gl.Viewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE)
+	gl.Clear(gl.DEPTH_BUFFER_BIT) // the depth mask is still on
+	gl.Enable(gl.DEPTH_TEST)
+	gl.DepthFunc(gl.LESS)
+	gl.Enable(gl.CULL_FACE)
+	gl.CullFace(gl.BACK) // proxy_box_vertices is CCW outward and the light's basis is right-handed
+	gl.Disable(gl.BLEND)
+	ray := v3_to_f32(-rig.key)
+	data_unit: c.int = DATA_TEXTURE_UNIT
+	rlgl.EnableShader(r.shadow_shader.id)
+	rlgl.SetUniformMatrix(r.loc_shadow[.Mvp], to_raylib(frustum.view_proj))
+	rlgl.SetUniform(r.loc_shadow[.Data], &data_unit, c.int(rl.ShaderUniformDataType.INT), 1)
+	rlgl.SetUniform(r.loc_shadow[.Ray], &ray, c.int(rl.ShaderUniformDataType.VEC3), 1)
+	gl.BindVertexArray(r.proxy_vao)
+	for box, p in casters {
+		lo, hi := v3_to_f32(box.min), v3_to_f32(box.max)
+		player := c.int(p)
+		rlgl.SetUniform(r.loc_shadow[.Player], &player, c.int(rl.ShaderUniformDataType.INT), 1)
+		rlgl.SetUniform(r.loc_shadow[.Box_Min], &lo, c.int(rl.ShaderUniformDataType.VEC3), 1)
+		rlgl.SetUniform(r.loc_shadow[.Box_Max], &hi, c.int(rl.ShaderUniformDataType.VEC3), 1)
+		first := (core.PLAYER_COUNT + p) * PROXY_BOX_VERTICES
+		gl.DrawArrays(gl.TRIANGLES, i32(first), PROXY_BOX_VERTICES)
+	}
+	rlgl.DisableShader()
+	gl_restore_target(saved)
+	// Sampled by passes 3 and 4, now that it is no longer the bound framebuffer's attachment.
+	gl.ActiveTexture(gl.TEXTURE0 + SHADOW_TEXTURE_UNIT)
+	gl.BindTexture(gl.TEXTURE_2D, r.shadow_map)
+	gl.ActiveTexture(gl.TEXTURE0 + DATA_TEXTURE_UNIT)
+	shadow_unit: c.int = SHADOW_TEXTURE_UNIT
+	shadow_view_proj := to_raylib(frustum.view_proj)
+
 	// Pass 3: the mat. Depth on, so the bodies (whose gl_FragDepth uses the same mvp) sink into it where they cross
 	// y = 0; its edge fades into pass 1's colour at the same row (viewportRows). The faded band writes depth too, so a
 	// body below y = 0 there would be cut by a plane that looks like background (the DB's bodies stand on the floor).
 	// Back faces culled: a camera below the floor (pitch reaches −π/2) sees the players, not the mat's underside.
-	gl.Enable(gl.DEPTH_TEST)
-	gl.DepthFunc(gl.LESS)
-	gl.Enable(gl.CULL_FACE)
-	gl.CullFace(gl.BACK) // modern_mat.vs's CORNERS are CCW seen from +y
-	gl.Disable(gl.BLEND) // opaque: independent of raylib's blend mode
+	// Depth test (LESS, write on), back-face culling and blending off as pass 2 left them: modern_mat.vs's CORNERS
+	// are CCW seen from +y, and the mat is opaque whatever raylib's blend mode.
 	rows := [2]f32{f32(viewport[1]), f32(viewport[3])}
 	key := v3_to_f32(rig.key)
 	mat_colour := v3_to_f32(theme.mat)
@@ -639,30 +896,18 @@ modern_draw_scene :: proc(
 		1,
 	)
 	rlgl.SetUniform(r.loc_mat[.Viewport_Rows], &rows, c.int(rl.ShaderUniformDataType.VEC2), 1)
-	gl.DrawArrays(gl.TRIANGLES, 0, MAT_VERTICES) // still the empty VAO of pass 1
+	rlgl.SetUniform(r.loc_mat[.Shadow_Map], &shadow_unit, c.int(rl.ShaderUniformDataType.INT), 1)
+	rlgl.SetUniformMatrix(r.loc_mat[.Shadow_View_Proj], shadow_view_proj)
+	gl.BindVertexArray(r.empty_vao)
+	gl.DrawArrays(gl.TRIANGLES, 0, MAT_VERTICES)
 	rlgl.DisableShader()
 
 	// Pass 4: opaque players, each its own proxy box and SDF (the players never blend).
-	pixel_scale := pixel_footprint_scale(cam.fov, f64(viewport[3]))
-	eye := camera_eye(cam)
-	boxes: [core.PLAYER_COUNT]Aabb
-	for &box, p in boxes {
-		box = sdf_player_bounds(r.scene, p)
-		if aa {
-			m := proxy_aa_margin(box, eye, pixel_scale)
-			box.min -= {m, m, m}
-			box.max += {m, m, m}
-		}
-		proxy_box_vertices(box, r.proxy[p * PROXY_BOX_VERTICES:][:PROXY_BOX_VERTICES])
-	}
-	gl.BindBuffer(gl.ARRAY_BUFFER, r.proxy_vbo)
-	gl.BufferSubData(gl.ARRAY_BUFFER, 0, size_of(r.proxy), &r.proxy[0])
 	gl.CullFace(gl.FRONT) // with raylib's glFrontFace(GL_CCW), which it never changes: proxy_box_vertices is CCW outward
 	gl_set(gl.SAMPLE_ALPHA_TO_COVERAGE, aa) // the edge alpha becomes MSAA coverage; offscreen discards near misses
 	// The edge alpha is coverage, not translucency: keep it out of the colour buffer's alpha (GL_SAMPLE_ALPHA_TO_ONE
 	// would too, but GLES/wasm lacks it), so a target later drawn with blending stays opaque.
 	gl.ColorMask(true, true, true, false)
-	gl.BindTexture(gl.TEXTURE_2D, r.data_texture) // DATA_TEXTURE_UNIT, made active by gl_save_state
 
 	vec3s := [?]struct {
 		u: Body_Uniform,
@@ -674,12 +919,13 @@ modern_draw_scene :: proc(
 		{.Fill_Dir, rig.fill},
 		{.Rim_Dir, rig.rim},
 	}
-	unit: c.int = DATA_TEXTURE_UNIT
 	aa_on := c.int(aa ? 1 : 0)
 	scale := f32(pixel_scale)
 	rlgl.EnableShader(r.body_shader.id)
 	rlgl.SetUniformMatrix(r.loc_body[.Mvp], to_raylib(mvp))
-	rlgl.SetUniform(r.loc_body[.Data], &unit, c.int(rl.ShaderUniformDataType.INT), 1)
+	rlgl.SetUniform(r.loc_body[.Data], &data_unit, c.int(rl.ShaderUniformDataType.INT), 1)
+	rlgl.SetUniform(r.loc_body[.Shadow_Map], &shadow_unit, c.int(rl.ShaderUniformDataType.INT), 1)
+	rlgl.SetUniformMatrix(r.loc_body[.Shadow_View_Proj], shadow_view_proj)
 	rlgl.SetUniform(r.loc_body[.Aa], &aa_on, c.int(rl.ShaderUniformDataType.INT), 1)
 	rlgl.SetUniform(r.loc_body[.Pixel_Scale], &scale, c.int(rl.ShaderUniformDataType.FLOAT), 1)
 	for e in vec3s {
