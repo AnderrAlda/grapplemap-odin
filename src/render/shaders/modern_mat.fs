@@ -25,13 +25,14 @@ vec2 seamDistance(vec2 g) {
     return abs(local - period * round(local / period));
 }
 
-// Seam coverage per axis, antialiased over one pixel's footprint `fw`. A seam thinner than a pixel is drawn one pixel
-// wide with its contrast scaled by its width over the pixel's, so far seams fade out instead of aliasing (Ben Golus,
-// "The Best Darn Grid Shader (Yet)", 2023).
+// Seam coverage per axis, with a ramp one pixel footprint `fw` wide at each edge. A seam thinner than a pixel is drawn
+// one pixel wide with its contrast scaled by its width over the pixel's, so its integral stays TATAMI_SEAM_WIDTH and
+// far seams fade out instead of aliasing (Ben Golus, "The Best Darn Grid Shader (Yet)", 2023).
 vec2 seamCoverage(vec2 d, vec2 fw) {
     vec2 halfWidth = vec2(TATAMI_SEAM_WIDTH * 0.5);
-    vec2 drawn = max(halfWidth, fw);
-    return (1.0 - smoothstep(drawn - fw, drawn + fw, d)) * (halfWidth / drawn);
+    vec2 halfPixel = fw * 0.5;
+    vec2 drawn = max(halfWidth, halfPixel);
+    return (1.0 - smoothstep(drawn - halfPixel, drawn + halfPixel, d)) * (halfWidth / drawn);
 }
 
 void main() {

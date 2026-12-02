@@ -290,6 +290,11 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 		testing.expectf(t, found, "mat shaders lack uniform %s", name)
 	}
 	testing.expect(t, strings.contains(MODERN_MAT_VS, "gl_VertexID"))
+	testing.expect(t, contains_token(MODERN_MAT_VS, "MAT_VERTICES"))
+	// TATAMI_TILE_W/L escape the literal grep (1.0/2.0): the mat must at least read them by name.
+	for name in ([]string{"TATAMI_TILE_W", "TATAMI_TILE_L"}) {
+		testing.expectf(t, contains_token(MODERN_MAT_FS, name), "modern_mat.fs ignores %s", name)
+	}
 	testing.expect(t, !strings.contains(MODERN_MAT_VS, "\nin "))
 	free_all(context.temp_allocator)
 }

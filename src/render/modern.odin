@@ -180,6 +180,7 @@ MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"TATAMI_TILE_L", TATAMI_TILE_L, false},
 	{"TATAMI_TILE_W", TATAMI_TILE_W, false},
 	{"TATAMI_SEAM_WIDTH", TATAMI_SEAM_WIDTH, false},
+	{"MAT_VERTICES", MAT_VERTICES, true},
 }
 
 // glsl_define_value writes `d.value` as GLSL source into `buf`: an int, or the shortest f64 round-trip text with a
@@ -535,8 +536,10 @@ gl_restore_state :: proc(s: Gl_Saved_State) {
 }
 
 // modern_draw_scene draws `pos` in the modern look with `theme`, seen by `cam` with `aspect`, after rebuilding the SDF
-// scene and uploading it to the data texture: pass 1, the gradient background (no depth), pass 3, the mat (culling
-// off, depth test `GL_LESS` and write on, the same `mvp` as the bodies), then pass 4, each player's proxy box (back faces only, depth test `GL_LESS` and write on, blending off; the fragment writes the hit's depth).
+// scene and uploading it to the data texture: pass 1, the gradient background (no depth), pass 3, the mat (back faces
+// culled, so it is hidden from below; depth test `GL_LESS` and write on; the same `mvp` as the bodies; blending off),
+// then pass 4, each player's proxy box (back faces only, depth test `GL_LESS` and write on, blending off; the
+// fragment writes the hit's depth).
 // `aa` on (a window with MSAA; ADR 0008 d8) = alpha-to-coverage on and a near miss within one pixel footprint writes
 // its coverage (`aa_coverage`), the boxes grown by `proxy_aa_margin`; `aa` off (offscreen) = every miss discarded.
 // Call between `BeginDrawing`/`EndDrawing` or `BeginTextureMode`/`EndTextureMode`; raylib's batch is flushed first and
@@ -605,9 +608,14 @@ modern_draw_scene :: proc(
 	strength := [4]f32{f32(theme.key), f32(theme.fill), f32(theme.rim), f32(theme.ambient)}
 
 	// Pass 3: the mat. Depth on, so the bodies (whose gl_FragDepth uses the same mvp) sink into it where they cross
-	// y = 0; its edge fades into pass 1's colour at the same row (viewportRows).
+	// y = 0; its edge fades into pass 1's colour at the same row (viewportRows). The faded band writes depth too, so a
+	// body below y = 0 there would be cut by a plane that looks like background (the DB's bodies stand on the floor).
+	// Back faces culled: a camera below the floor (pitch reaches −π/2) sees the players, not the mat's underside.
 	gl.Enable(gl.DEPTH_TEST)
 	gl.DepthFunc(gl.LESS)
+	gl.Enable(gl.CULL_FACE)
+	gl.CullFace(gl.BACK) // modern_mat.vs's CORNERS are CCW seen from +y
+	gl.Disable(gl.BLEND) // opaque: independent of raylib's blend mode
 	rows := [2]f32{f32(viewport[1]), f32(viewport[3])}
 	key := v3_to_f32(rig.key)
 	mat_colour := v3_to_f32(theme.mat)
@@ -644,9 +652,7 @@ modern_draw_scene :: proc(
 	}
 	gl.BindBuffer(gl.ARRAY_BUFFER, r.proxy_vbo)
 	gl.BufferSubData(gl.ARRAY_BUFFER, 0, size_of(r.proxy), &r.proxy[0])
-	gl.Enable(gl.CULL_FACE)
 	gl.CullFace(gl.FRONT) // with raylib's glFrontFace(GL_CCW), which it never changes: proxy_box_vertices is CCW outward
-	gl.Disable(gl.BLEND) // opaque players: raylib leaves alpha blending on
 	gl_set(gl.SAMPLE_ALPHA_TO_COVERAGE, aa) // the edge alpha becomes MSAA coverage; offscreen discards near misses
 	// The edge alpha is coverage, not translucency: keep it out of the colour buffer's alpha (GL_SAMPLE_ALPHA_TO_ONE
 	// would too, but GLES/wasm lacks it), so a target later drawn with blending stays opaque.
