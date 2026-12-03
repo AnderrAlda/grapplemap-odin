@@ -229,7 +229,8 @@ cmd_bench() {
 	odin run bench $COLLECTION $VET -o:speed -out:"$OUT/bench"
 }
 
-# bench-render: 1920x1080 MSAA 4x render bench of t337 on both paths (bench/render). Needs a display and the
+# bench-render: render bench of t337 on both paths into an offscreen 1920x1080 MSAA 4x target, with the modern
+# path's GPU time per pass (bench/render). Needs a display and the
 # reference/GrappleMap submodule; no automatic xvfb-run (software GL numbers are meaningless).
 cmd_bench_render() {
 	if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
