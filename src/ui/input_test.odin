@@ -26,6 +26,8 @@ test_action_for :: proc(t: ^testing.T) {
 	testing.expect(t, ok && a == .Back)
 	a, ok = action_for(.V, false)
 	testing.expect(t, ok && a == .Toggle_Style)
+	a, ok = action_for(.T, false)
+	testing.expect(t, ok && a == .Cycle_Theme)
 	_, ok = action_for(.Q, false)
 	testing.expect(t, !ok)
 	for b in BINDINGS {
@@ -46,6 +48,8 @@ test_actions_from_names :: proc(t: ^testing.T) {
 	}
 	a, ok = actions_from_names("V", context.temp_allocator)
 	testing.expect(t, ok && len(a) == 1 && a[0] == .Toggle_Style)
+	a, ok = actions_from_names("T,T", context.temp_allocator)
+	testing.expect(t, ok && len(a) == 2 && a[0] == .Cycle_Theme && a[1] == .Cycle_Theme)
 	a, ok = actions_from_names("", context.temp_allocator)
 	testing.expect(t, ok)
 	testing.expect_value(t, len(a), 0)

@@ -241,6 +241,7 @@ ACTION_HINTS := [Action]string {
 	.Toggle_Mirror   = "mirror",
 	.Toggle_Swap     = "swap",
 	.Toggle_Style    = "style",
+	.Cycle_Theme     = "theme",
 }
 
 // key_label names a bound key for the hint line.
@@ -266,6 +267,8 @@ key_label :: proc(k: rl.KeyboardKey) -> string {
 		return "N"
 	case .S:
 		return "S"
+	case .T:
+		return "T"
 	case .V:
 		return "V"
 	}
@@ -273,12 +276,12 @@ key_label :: proc(k: rl.KeyboardKey) -> string {
 }
 
 // hud_hints is the one-line key tooltip, built from `BINDINGS` so it never drifts from them. Without the modern
-// path (`modern_available` false) the style toggle is left out: its key does nothing.
+// path (`modern_available` false) the `MODERN_ONLY_ACTIONS` are left out: their keys do nothing.
 hud_hints :: proc(modern_available: bool) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	first := true
 	for bind in BINDINGS {
-		if bind.action == .Toggle_Style && !modern_available {
+		if bind.action in MODERN_ONLY_ACTIONS && !modern_available {
 			continue
 		}
 		if !first {

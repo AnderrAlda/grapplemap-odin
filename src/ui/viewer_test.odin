@@ -248,3 +248,39 @@ test_toggle_style :: proc(t: ^testing.T) {
 	_, still_playing := v.playing.?
 	testing.expect(t, still_playing == playing && v.mirror && v.swap && !v.paused)
 }
+
+@(test)
+test_cycle_theme :: proc(t: ^testing.T) {
+	g := test_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	testing.expect_value(t, v.theme, render.Theme_Id.Night)
+
+	// Unavailable modern path: the key does nothing.
+	viewer_set_style(&v, .Modern, false)
+	viewer_apply(&v, &g, .Cycle_Theme)
+	testing.expect_value(t, v.theme, render.Theme_Id.Night)
+
+	viewer_set_style(&v, .Modern, true)
+	viewer_apply(&v, &g, .Play_Selected)
+	v.mirror, v.swap = true, true
+	_, playing := v.playing.?
+	speed := v.speed_index
+	want := [?]render.Theme_Id{.Day, .Classic, .Night}
+	for w in want {
+		viewer_apply(&v, &g, .Cycle_Theme)
+		testing.expect_value(t, v.theme, w)
+	}
+	_, still_playing := v.playing.?
+	testing.expect(t, still_playing == playing && v.mirror && v.swap && !v.paused)
+	testing.expect_value(t, v.speed_index, speed)
+	testing.expect_value(t, v.style, render.Render_Style.Modern)
+
+	// Paused, it still cycles.
+	viewer_apply(&v, &g, .Toggle_Play)
+	testing.expect(t, v.paused)
+	viewer_apply(&v, &g, .Cycle_Theme)
+	testing.expect_value(t, v.theme, render.Theme_Id.Day)
+	testing.expect(t, v.paused)
+}

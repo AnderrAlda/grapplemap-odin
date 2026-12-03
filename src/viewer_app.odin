@@ -171,7 +171,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 					shown,
 					cam,
 					aspect,
-					render.THEMES[.Night],
+					render.THEMES[v.theme],
 					true,
 				); err != .None {
 					rl.EndDrawing()
