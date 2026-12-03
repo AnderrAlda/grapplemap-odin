@@ -1,6 +1,9 @@
-// Render benchmark (phase 4, spec deliverable 7): plays `t337` on the reference and the modern path at 1920×1080
-// with 4× MSAA and no vsync, one `glFinish` per frame so GPU time is inside the sample. Reports p50/p95/max per
-// path and the GL renderer, with a verdict against TARGET_P95_MS. No optimisation lives here. Needs a display:
+// Render benchmark (phase 4, spec deliverable 7): plays `t337` on the reference and the modern path into an offscreen
+// framebuffer of BENCH_WIDTH×BENCH_HEIGHT with BENCH_SAMPLES× MSAA (its own, so the window and screen size do not
+// matter: macOS clips a hidden window to the screen), no vsync, one `glFinish` per frame so GPU time is inside the
+// sample. Each frame ends resolving the samples into a single-sample framebuffer of the same size (the viewer pays
+// that resolve too, when the window is presented). Reports p50/p95/max per path, the modern path's GPU time per pass (`GL_TIME_ELAPSED` queries, #264) and
+// the GL renderer, with a verdict against TARGET_P95_MS. No optimisation lives here. Needs a display:
 // `./build.sh bench-render`. The numbers measure latency per frame (draw + finish), not throughput.
 package bench_render
 
@@ -13,11 +16,16 @@ import "core:os"
 import "core:time"
 import gl "vendor:OpenGL"
 import rl "vendor:raylib"
+import "vendor:raylib/rlgl"
 
 DB_PATH :: #directory + "../../reference/GrappleMap/GrappleMap.txt"
 ENTITY :: "t337"
-WIDTH :: 1920
-HEIGHT :: 1080
+BENCH_WIDTH :: 1920
+BENCH_HEIGHT :: 1080
+BENCH_SAMPLES :: 4
+// The window is only the GL context: every frame goes to the offscreen target.
+WINDOW_WIDTH :: 320
+WINDOW_HEIGHT :: 180
 BENCH_FRAMES :: #config(BENCH_FRAMES, 600) // `-define:BENCH_FRAMES=n` only for smoke runs on software GL
 BENCH_WARMUP :: #config(BENCH_WARMUP, 30)
 FRAME_DT :: 1.0 / 60.0 // the playback clock advances as at 60 fps, whatever the real frame time
@@ -32,6 +40,14 @@ Path :: enum {
 	Reference,
 	Modern,
 	Modern_Ghost,
+}
+
+PASS_LABELS := [render.Modern_Pass]string {
+	.Background = "pass 1 background",
+	.Shadow     = "pass 2 shadow map",
+	.Mat        = "pass 3 mat",
+	.Bodies     = "pass 4 bodies",
+	.Ghost      = "pass 5 ghost",
 }
 
 PATH_LABELS := [Path]string {
@@ -73,9 +89,9 @@ run :: proc() -> int {
 		return EXIT_LOAD_ERROR
 	}
 
-	// Hidden window, the viewer's flags minus VSYNC_HINT; the output says if the driver ignored MSAA.
-	rl.SetConfigFlags({.MSAA_4X_HINT, .WINDOW_HIDDEN})
-	rl.InitWindow(WIDTH, HEIGHT, "grapplemap render bench")
+	// Hidden window without MSAA or vsync: only the GL context (the target carries the samples).
+	rl.SetConfigFlags({.WINDOW_HIDDEN})
+	rl.InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "grapplemap render bench")
 	if !rl.IsWindowReady() {
 		fmt.eprintln("error: no GL context (needs a display; see ./build.sh bench-render)")
 		return EXIT_RENDER_ERROR
@@ -97,30 +113,49 @@ run :: proc() -> int {
 	}
 	defer render.modern_destroy(&modern)
 
-	samples: i32
-	gl.GetIntegerv(gl.SAMPLES, &samples)
+	target, target_ok := target_init() // after modern_init, which loads the GL procs
+	defer target_destroy(&target)
+	if !target_ok {
+		fmt.eprintfln(
+			"error: no complete %dx%d framebuffer with %d samples",
+			BENCH_WIDTH,
+			BENCH_HEIGHT,
+			BENCH_SAMPLES,
+		)
+		return EXIT_RENDER_ERROR
+	}
+	timings: render.Pass_Timings
+	has_timings := render.pass_timings_init(&timings)
+	defer render.pass_timings_destroy(&timings)
+
 	fmt.printfln("GL renderer: %s", gl.GetString(gl.RENDERER))
 	fmt.printfln(
-		"%dx%d, MSAA samples=%d, %s, %d frames (+%d warm-up) per path",
-		rl.GetRenderWidth(),
-		rl.GetRenderHeight(),
-		samples,
+		"offscreen %dx%d, MSAA samples=%d, %s, %d frames (+%d warm-up) per path",
+		target.width,
+		target.height,
+		target.samples,
 		ENTITY,
 		BENCH_FRAMES,
 		BENCH_WARMUP,
 	)
-
-	if rl.GetRenderWidth() != WIDTH || rl.GetRenderHeight() != HEIGHT {
-		fmt.printfln(
-			"warning: the window is not %dx%d: the verdict is only a bound",
-			WIDTH,
-			HEIGHT,
-		)
+	if target.samples != BENCH_SAMPLES {
+		fmt.printfln("warning: the driver gave %d samples, not %d", target.samples, BENCH_SAMPLES)
 	}
+	if !has_timings {
+		fmt.println("warning: no GPU timer queries: frame times only")
+	}
+
 	modern_p95: f64
 	for path in Path {
 		times: [BENCH_FRAMES]f64
-		if code := bench_path(path, &g, start, &scene, &modern, times[:]); code != EXIT_OK {
+		pass_storage: [render.Modern_Pass][BENCH_FRAMES]f64
+		pass_ms: [render.Modern_Pass][]f64
+		for &samples, pass in pass_storage {
+			pass_ms[pass] = samples[:]
+		}
+		modern.timing = &timings if has_timings && path != .Reference else nil
+		if code := bench_path(path, &g, start, &scene, &modern, &target, times[:], pass_ms);
+		   code != EXIT_OK {
 			return code
 		}
 		s := summarize(times[:])
@@ -131,10 +166,30 @@ run :: proc() -> int {
 			s.p95,
 			s.max,
 		)
+		if modern.timing != nil {
+			for pass in render.Modern_Pass {
+				if pass == .Ghost && path != .Modern_Ghost {
+					continue
+				}
+				ps := summarize(pass_ms[pass])
+				fmt.printfln(
+					"  %-22s p50 %7.2f ms  p95 %7.2f ms  max %7.2f ms  (%4.1f%% of the frame p50)",
+					PASS_LABELS[pass],
+					ps.p50,
+					ps.p95,
+					ps.max,
+					share_percent(ps.p50, s.p50),
+				)
+			}
+			if all_zero(pass_ms[.Bodies]) {
+				fmt.println("  warning: the timer queries read 0: the per-pass rows mean nothing")
+			}
+		}
 		if path == .Modern {
 			modern_p95 = s.p95
 		}
 	}
+	modern.timing = nil
 	fmt.printfln(
 		"verdict: modern p95 %.2f ms vs %.1f ms: %s",
 		modern_p95,
@@ -142,24 +197,117 @@ run :: proc() -> int {
 		verdict(
 			modern_p95,
 			TARGET_P95_MS,
-			int(rl.GetRenderWidth()),
-			int(rl.GetRenderHeight()),
-			WIDTH,
-			HEIGHT,
+			int(target.width),
+			int(target.height),
+			int(target.samples),
+			BENCH_WIDTH,
+			BENCH_HEIGHT,
+			BENCH_SAMPLES,
 		),
 	)
 	return EXIT_OK
 }
 
+// Bench_Target is the offscreen framebuffer every frame is drawn into: BENCH_SAMPLES-sample colour (RGBA8) and depth
+// (24-bit) renderbuffers of BENCH_WIDTH×BENCH_HEIGHT, plus `resolve_fbo`, a single-sample RGBA8 one of the same
+// size the samples are resolved into. `width`, `height` and `samples` are read back from GL.
+Bench_Target :: struct {
+	fbo, color, depth:      u32,
+	resolve_fbo, resolved:  u32,
+	width, height, samples: i32,
+}
+
+// target_init makes the target; false if a GL proc is missing or the framebuffer is incomplete (the caller still
+// calls target_destroy). Leaves framebuffer 0 bound.
+target_init :: proc() -> (t: Bench_Target, ok: bool) {
+	procs := [?]rawptr {
+		rawptr(gl.impl_GenRenderbuffers),
+		rawptr(gl.impl_DeleteRenderbuffers),
+		rawptr(gl.impl_BindRenderbuffer),
+		rawptr(gl.impl_RenderbufferStorageMultisample),
+		rawptr(gl.impl_GetRenderbufferParameteriv),
+		rawptr(gl.impl_FramebufferRenderbuffer),
+		rawptr(gl.impl_BlitFramebuffer),
+	}
+	for p in procs {
+		if p == nil {
+			return
+		}
+	}
+	gl.GenFramebuffers(1, &t.fbo)
+	gl.GenRenderbuffers(1, &t.color)
+	gl.GenRenderbuffers(1, &t.depth)
+	gl.BindRenderbuffer(gl.RENDERBUFFER, t.color)
+	gl.RenderbufferStorageMultisample(
+		gl.RENDERBUFFER,
+		BENCH_SAMPLES,
+		gl.RGBA8,
+		BENCH_WIDTH,
+		BENCH_HEIGHT,
+	)
+	gl.GetRenderbufferParameteriv(gl.RENDERBUFFER, gl.RENDERBUFFER_WIDTH, &t.width)
+	gl.GetRenderbufferParameteriv(gl.RENDERBUFFER, gl.RENDERBUFFER_HEIGHT, &t.height)
+	gl.BindRenderbuffer(gl.RENDERBUFFER, t.depth)
+	gl.RenderbufferStorageMultisample(
+		gl.RENDERBUFFER,
+		BENCH_SAMPLES,
+		gl.DEPTH_COMPONENT24,
+		BENCH_WIDTH,
+		BENCH_HEIGHT,
+	)
+	gl.GenRenderbuffers(1, &t.resolved)
+	gl.BindRenderbuffer(gl.RENDERBUFFER, t.resolved)
+	gl.RenderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, BENCH_WIDTH, BENCH_HEIGHT)
+	gl.BindRenderbuffer(gl.RENDERBUFFER, 0)
+	gl.GenFramebuffers(1, &t.resolve_fbo)
+	gl.BindFramebuffer(gl.FRAMEBUFFER, t.resolve_fbo)
+	gl.FramebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, t.resolved)
+	if gl.CheckFramebufferStatus(gl.FRAMEBUFFER) != gl.FRAMEBUFFER_COMPLETE {
+		gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
+		return
+	}
+	gl.BindFramebuffer(gl.FRAMEBUFFER, t.fbo)
+	gl.FramebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, t.color)
+	gl.FramebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, t.depth)
+	ok = gl.CheckFramebufferStatus(gl.FRAMEBUFFER) == gl.FRAMEBUFFER_COMPLETE
+	if ok {
+		gl.GetIntegerv(gl.SAMPLES, &t.samples) // of the bound (draw) framebuffer
+	}
+	gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
+	return
+}
+
+target_destroy :: proc(t: ^Bench_Target) {
+	if t.fbo != 0 {
+		gl.DeleteFramebuffers(1, &t.fbo)
+	}
+	if t.color != 0 {
+		gl.DeleteRenderbuffers(1, &t.color)
+	}
+	if t.depth != 0 {
+		gl.DeleteRenderbuffers(1, &t.depth)
+	}
+	if t.resolve_fbo != 0 {
+		gl.DeleteFramebuffers(1, &t.resolve_fbo)
+	}
+	if t.resolved != 0 {
+		gl.DeleteRenderbuffers(1, &t.resolved)
+	}
+	t^ = {}
+}
+
 // bench_path plays `start` with the viewer's own `ui.Viewer` and camera (same frame sequence on every path) and
-// stores the milliseconds of each timed frame in `out` (len BENCH_FRAMES).
+// stores the milliseconds of each timed frame in `out` (len BENCH_FRAMES), all drawn into `target`. With
+// `modern.timing` set, each modern pass's GPU milliseconds go to `pass_ms[pass]` (same length; 0 where it did not run).
 bench_path :: proc(
 	path: Path,
 	g: ^core.Graph,
 	start: core.Named_Entity,
 	scene: ^render.Reference_Renderer,
 	modern: ^render.Modern_Renderer,
+	target: ^Bench_Target,
 	out: []f64,
+	pass_ms: [render.Modern_Pass][]f64,
 ) -> int {
 	v: ui.Viewer // by pointer only (see ui.Viewer)
 	defer ui.viewer_destroy(&v)
@@ -169,7 +317,7 @@ bench_path :: proc(
 	}
 	shown := ui.viewer_update(&v, g, 0)
 	cam := render.viewer_camera(shown)
-	aspect := f64(rl.GetRenderWidth()) / f64(rl.GetRenderHeight())
+	aspect := f64(target.width) / f64(target.height)
 	ghost := render.Ghost.Player_0 if path == .Modern_Ghost else render.Ghost.None
 
 	for frame in 0 ..< BENCH_WARMUP + BENCH_FRAMES {
@@ -177,6 +325,9 @@ bench_path :: proc(
 		render.camera_follow(&cam, render.camera_offset_for(shown), FRAME_DT)
 		start_tick := time.tick_now()
 		rl.BeginDrawing()
+		gl.BindFramebuffer(gl.FRAMEBUFFER, target.fbo)
+		// Left as is for the window too: nothing is drawn to it (it is only the GL context).
+		gl.Viewport(0, 0, target.width, target.height)
 		switch path {
 		case .Reference:
 			if err := render.draw_scene(
@@ -187,7 +338,7 @@ bench_path :: proc(
 				render.COLOR_BACKGROUND_WHITE,
 				.Quads,
 			); err != .None {
-				rl.EndDrawing()
+				end_frame(target)
 				fmt.eprintfln("error: draw: %v", err)
 				return EXIT_RENDER_ERROR
 			}
@@ -201,18 +352,46 @@ bench_path :: proc(
 				true,
 				ghost,
 			); err != .None {
-				rl.EndDrawing()
+				end_frame(target)
 				fmt.eprintfln("error: draw: %v", err)
 				return EXIT_RENDER_ERROR
 			}
 		}
-		rl.EndDrawing()
+		end_frame(target)
 		gl.Finish()
 		elapsed := time.duration_milliseconds(time.tick_since(start_tick))
 		if frame >= BENCH_WARMUP {
 			out[frame - BENCH_WARMUP] = elapsed
+			if modern.timing != nil {
+				ns := render.pass_timings_read(modern.timing)
+				for pass in render.Modern_Pass {
+					pass_ms[pass][frame - BENCH_WARMUP] = ns_to_ms(ns[pass])
+				}
+			}
 		}
 		free_all(context.temp_allocator)
 	}
 	return EXIT_OK
+}
+
+// end_frame flushes raylib's batch into the target, resolves its samples into `resolve_fbo`, binds the window again
+// and ends raylib's frame.
+end_frame :: proc(target: ^Bench_Target) {
+	rlgl.DrawRenderBatchActive()
+	gl.BindFramebuffer(gl.READ_FRAMEBUFFER, target.fbo)
+	gl.BindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolve_fbo)
+	gl.BlitFramebuffer(
+		0,
+		0,
+		target.width,
+		target.height,
+		0,
+		0,
+		target.width,
+		target.height,
+		gl.COLOR_BUFFER_BIT,
+		gl.NEAREST,
+	)
+	gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
+	rl.EndDrawing()
 }

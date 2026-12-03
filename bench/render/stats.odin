@@ -1,5 +1,6 @@
 package bench_render
 
+import "core:fmt"
 import "core:slice"
 
 // percentile is the nearest-rank percentile of `sorted` (ascending, non-empty): the sample at rank ceil(p/100 * n),
@@ -37,18 +38,52 @@ summarize :: proc(samples: []f64, allocator := context.allocator) -> Summary {
 	}
 }
 
-// verdict compares the modern path's p95 with `target_ms` for a window of w×h against the target size tw×th. The
-// cost is mostly fill rate, so a window smaller than the target (macOS clips a hidden window to the screen) can only
-// give a lower bound: a miss there is still a miss at the target size, a hit proves nothing.
-verdict :: proc(p95, target_ms: f64, w, h, tw, th: int) -> string {
+// verdict compares the modern path's p95 with `target_ms` for a target of w×h with `samples` MSAA samples against the
+// wanted size tw×th and sample count `ts`. Another sample count measured something else: not comparable. The cost is
+// mostly fill rate, so a target smaller than wanted can only give a lower bound: a miss there is still a miss at the
+// wanted size, a hit proves nothing. The text is on the temp allocator.
+verdict :: proc(p95, target_ms: f64, w, h, samples, tw, th, ts: int) -> string {
 	switch {
+	case samples != ts:
+		return fmt.tprintf("not comparable (%d MSAA samples, not %d)", samples, ts)
 	case w == tw && h == th:
 		return "target met" if p95 <= target_ms else "target MISSED (escalate with these numbers)"
 	case w <= tw && h <= th:
 		if p95 > target_ms {
-			return "miss (lower bound: window smaller than target)"
+			return fmt.tprintf("miss (lower bound: target smaller than %dx%d)", tw, th)
 		}
-		return "not comparable (window smaller than target: a hit here proves nothing)"
+		return fmt.tprintf(
+			"not comparable (target smaller than %dx%d: a hit here proves nothing)",
+			tw,
+			th,
+		)
 	}
-	return "not comparable (window size differs from target)"
+	return fmt.tprintf("not comparable (target size differs from %dx%d)", tw, th)
+}
+
+// all_zero is true when every sample is 0 (or there are none): a driver that accepts timer queries but never
+// counts gives that, and the per-pass rows would be noise.
+all_zero :: proc(samples: []f64) -> bool {
+	for s in samples {
+		if s != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+NS_PER_MS :: 1_000_000
+PERCENT :: 100
+
+// ns_to_ms converts a GL timer query result (nanoseconds) to milliseconds.
+ns_to_ms :: proc(ns: u64) -> f64 {
+	return f64(ns) / NS_PER_MS
+}
+
+// share_percent is `part` as a percentage of `whole`; 0 when `whole` is not positive (no frame time to share).
+share_percent :: proc(part, whole: f64) -> f64 {
+	if whole <= 0 {
+		return 0
+	}
+	return part / whole * PERCENT
 }

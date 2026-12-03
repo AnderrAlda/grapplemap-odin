@@ -46,25 +46,62 @@ test_summarize_unsorted_keeps_input :: proc(t: ^testing.T) {
 
 @(test)
 test_verdict :: proc(t: ^testing.T) {
-	testing.expect_value(t, verdict(10, 16.6, 1920, 1080, 1920, 1080), "target met")
+	testing.expect_value(t, verdict(10, 16.6, 1920, 1080, 4, 1920, 1080, 4), "target met")
 	testing.expect_value(
 		t,
-		verdict(20, 16.6, 1920, 1080, 1920, 1080),
+		verdict(20, 16.6, 1920, 1080, 4, 1920, 1080, 4),
 		"target MISSED (escalate with these numbers)",
 	)
 	testing.expect_value(
 		t,
-		verdict(27, 16.6, 1470, 918, 1920, 1080),
-		"miss (lower bound: window smaller than target)",
+		verdict(27, 16.6, 1470, 918, 4, 1920, 1080, 4),
+		"miss (lower bound: target smaller than 1920x1080)",
 	)
 	testing.expect_value(
 		t,
-		verdict(10, 16.6, 1470, 918, 1920, 1080),
-		"not comparable (window smaller than target: a hit here proves nothing)",
+		verdict(10, 16.6, 1470, 918, 4, 1920, 1080, 4),
+		"not comparable (target smaller than 1920x1080: a hit here proves nothing)",
 	)
 	testing.expect_value(
 		t,
-		verdict(30, 16.6, 2560, 1440, 1920, 1080),
-		"not comparable (window size differs from target)",
+		verdict(30, 16.6, 2560, 1440, 4, 1920, 1080, 4),
+		"not comparable (target size differs from 1920x1080)",
 	)
+}
+
+@(test)
+test_verdict_samples_differ :: proc(t: ^testing.T) {
+	// A driver that gave another sample count measured something else: no hit or miss either way.
+	testing.expect_value(
+		t,
+		verdict(10, 16.6, 1920, 1080, 2, 1920, 1080, 4),
+		"not comparable (2 MSAA samples, not 4)",
+	)
+	testing.expect_value(
+		t,
+		verdict(30, 16.6, 1920, 1080, 8, 1920, 1080, 4),
+		"not comparable (8 MSAA samples, not 4)",
+	)
+}
+
+@(test)
+test_all_zero :: proc(t: ^testing.T) {
+	testing.expect(t, all_zero({0, 0, 0}))
+	testing.expect(t, all_zero({}))
+	testing.expect(t, !all_zero({0, 0.01, 0}))
+}
+
+@(test)
+test_ns_to_ms :: proc(t: ^testing.T) {
+	testing.expect_value(t, ns_to_ms(0), 0)
+	testing.expect_value(t, ns_to_ms(1_500_000), 1.5)
+	testing.expect_value(t, ns_to_ms(16_600_000), 16.6)
+}
+
+@(test)
+test_share_percent :: proc(t: ^testing.T) {
+	testing.expect_value(t, share_percent(5, 20), 25)
+	testing.expect_value(t, share_percent(20, 20), 100)
+	testing.expect_value(t, share_percent(3, 0), 0) // no frame time: no share, not +Inf
+	testing.expect_value(t, share_percent(3, -1), 0)
 }
