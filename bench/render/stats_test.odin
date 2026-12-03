@@ -68,3 +68,18 @@ test_verdict :: proc(t: ^testing.T) {
 		"not comparable (window size differs from target)",
 	)
 }
+
+@(test)
+test_ns_to_ms :: proc(t: ^testing.T) {
+	testing.expect_value(t, ns_to_ms(0), 0)
+	testing.expect_value(t, ns_to_ms(1_500_000), 1.5)
+	testing.expect_value(t, ns_to_ms(16_600_000), 16.6)
+}
+
+@(test)
+test_share_percent :: proc(t: ^testing.T) {
+	testing.expect_value(t, share_percent(5, 20), 25)
+	testing.expect_value(t, share_percent(20, 20), 100)
+	testing.expect_value(t, share_percent(3, 0), 0) // no frame time: no share, not +Inf
+	testing.expect_value(t, share_percent(3, -1), 0)
+}

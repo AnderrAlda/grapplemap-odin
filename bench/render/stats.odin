@@ -52,3 +52,18 @@ verdict :: proc(p95, target_ms: f64, w, h, tw, th: int) -> string {
 	}
 	return "not comparable (window size differs from target)"
 }
+
+NS_PER_MS :: 1_000_000
+
+// ns_to_ms converts a GL timer query result (nanoseconds) to milliseconds.
+ns_to_ms :: proc(ns: u64) -> f64 {
+	return f64(ns) / NS_PER_MS
+}
+
+// share_percent is `part` as a percentage of `whole`; 0 when `whole` is not positive (no frame time to share).
+share_percent :: proc(part, whole: f64) -> f64 {
+	if whole <= 0 {
+		return 0
+	}
+	return part / whole * 100
+}
