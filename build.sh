@@ -127,7 +127,7 @@ cmd_test() {
 	bash tests/hooks/protect-paths.test.sh
 	bash tests/changelog/fragments.test.sh
 	bash tests/worktree/worktree.test.sh
-	bash tests/build/worker.test.sh
+	bash tests/worker/worker.test.sh
 	# The sandbox regression test runs this function nested; the nested run skips it and the Odin packages.
 	[ -n "${GM_IN_SANDBOX_REGRESSION:-}" ] && return 0
 	bash tests/lib/sandbox.test.sh
@@ -360,6 +360,14 @@ cmd_worker_state() {
 	printf '%s' "$out" | jq -r '[.records[]? | select((.id // "") == "")][0].state // "unknown"'
 }
 
+# worker-kill <w-name>: kills exactly one worker session (a single `w-*` name; `rex kill` itself takes several
+# sessions, so the permission rule is on this wrapper and not on `rex kill`).
+cmd_worker_kill() {
+	[ "$#" -eq 1 ] || { echo "usage: ./build.sh worker-kill <w-name>" >&2; return 2; }
+	worker_check "$1" || return
+	rex kill "$1"
+}
+
 # worker-wait <w-name> [--for DUR]: blocks until the worker's root program_status leaves "working" and prints the new
 # state; prints "timeout" (exit 0) after DUR (default 10m, `timeout` syntax). No polling: it follows `rex events`.
 # The stream is opened before the second state read; at the deadline the state is read once more, so a change that
@@ -377,15 +385,16 @@ cmd_worker_wait() {
 	[ "$state" = working ] || { printf '%s\n' "$state"; return 0; }
 	exec {fd}< <(timeout "$dur" rex events -s "$name" --json 2>/dev/null)
 	pid=$!
-	state=$(cmd_worker_state "$name") || { kill "$pid" 2>/dev/null; return 1; }
-	[ "$state" = working ] || { kill "$pid" 2>/dev/null; exec {fd}<&-; printf '%s\n' "$state"; return 0; }
+	trap "kill $pid 2>/dev/null || true" EXIT
+	state=$(cmd_worker_state "$name") || { kill "$pid" 2>/dev/null || true; return 1; }
+	[ "$state" = working ] || { kill "$pid" 2>/dev/null || true; exec {fd}<&-; printf '%s\n' "$state"; return 0; }
 	while IFS= read -r line <&"$fd"; do
 		state=$(printf '%s' "$line" | jq -r '
 			.payload.event.payload
 			| select(.name == "program_status_changed" and ((.payload.id // "") == ""))
 			| .payload.record.state | select(. != "working")') || continue
 		[ -z "$state" ] && continue
-		kill "$pid" 2>/dev/null
+		kill "$pid" 2>/dev/null || true
 		exec {fd}<&-
 		printf '%s\n' "$state"
 		return 0
@@ -586,9 +595,10 @@ worktree) cmd_worktree "$@" ;;
 worktree-remove) cmd_worktree_remove "$@" ;;
 worker-state) cmd_worker_state "$@" ;;
 worker-wait) cmd_worker_wait "$@" ;;
+worker-kill) cmd_worker_kill "$@" ;;
 oracle) cmd_oracle "$@" ;;
 *)
-	echo "usage: ./build.sh {setup|check|changelog-check [dir]|fmt|fmt-check|debug|release|run|test|test-golden [--update]|golden-measure [lines|quads] [16|raylib]|bench|bench-render|ci|worktree <branch>|worktree-remove <branch>|worker-state <w-name>|worker-wait <w-name> [--for DUR]|oracle [--sample]|--full|--update-full-hashes|--test|--images}"
+	echo "usage: ./build.sh {setup|check|changelog-check [dir]|fmt|fmt-check|debug|release|run|test|test-golden [--update]|golden-measure [lines|quads] [16|raylib]|bench|bench-render|ci|worktree <branch>|worktree-remove <branch>|worker-state <w-name>|worker-wait <w-name> [--for DUR]|worker-kill <w-name>|oracle [--sample]|--full|--update-full-hashes|--test|--images}"
 	exit 2
 	;;
 esac

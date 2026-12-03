@@ -12,7 +12,7 @@ Cada worker es una **sesión de Rex** (`rex`), que vive en el servidor Rex y no 
 ## 0. Entorno
 - El modelo de la sesión debe ser Opus (conoces tu ID de modelo). Si no lo es, para y pide a Ander que ejecute `/model opus`; no lances nada antes.
 - `echo "$REX_BLOCK"` no está vacío y `rex whoami --json` responde. Si no, para y avísame.
-- Cada worker es **su propia sesión de Rex** `w-<slug>` (el nombre de la sesión es la etiqueta: relanzar la rama usa el mismo nombre; si ya existe, `rex kill` primero o escala).
+- Cada worker es **su propia sesión de Rex** `w-<slug>` (el nombre de la sesión es la etiqueta: relanzar la rama usa el mismo nombre; si ya existe, `./build.sh worker-kill` primero o escala).
 - Un worktree por rama/agente; nunca dos agentes en la misma rama. Como mucho 3 workers a la vez. Solo hablas con sesiones que lanzaste tú (por su nombre `w-*`); nunca con otras (tus shells, otros proyectos o máquinas).
 - Los workers se lanzan en el servidor Rex donde corre MAIN (sin `-S`).
 
@@ -39,7 +39,7 @@ Cada worker hace **todo el recorrido por sí mismo** en su worktree: `/start-tas
 3. No hace falta mandarle nada más. Para corregir, contestar a una escalación suya o reanudarlo, `rex send -s w-<slug> "<texto en lenguaje natural>"` seguido de `rex send-key -s w-<slug> enter` (nunca otro `/comando`; llegaría como texto) y solo si su estado es `idle` o `done`. `/start-task` no se puede reinvocar así, pero `/pr` sí: «invoca la skill pr» lo reanuda desde la revisión.
 
 ## 3. Vigilar
-Nunca hagas sleep ni polling: `./build.sh worker-wait w-<slug>` (bloquea hasta que deje de trabajar e imprime el estado nuevo; `timeout` es un chequeo, vuelve a esperar; si sale con error —servidor reiniciado, sesión ausente— comprueba `rex ls` y vuelve a esperar) y lee con `rex capture -s w-<slug> --trim --unwrap | tail -n 60`. El estado puntual es `./build.sh worker-state w-<slug>` (`idle|working|done|blocked|error`, o `unknown` si `claude` no publica estado: no envíes nada, lee la pantalla); un worker parado suele quedar en `done`.
+Nunca hagas sleep ni polling: `./build.sh worker-wait w-<slug>` (bloquea hasta que deje de trabajar e imprime el estado nuevo; `timeout` es un chequeo, vuelve a esperar; si sale con error —servidor reiniciado, sesión ausente— comprueba `rex ls` y vuelve a esperar) y lee con `rex capture -s w-<slug> --trim --unwrap | tail -n 60`. El estado puntual es `./build.sh worker-state w-<slug>` (`idle|working|done|blocked|error`, o `unknown` si `claude` no publica estado: no envíes nada, lee la pantalla y no reintentes `worker-wait`, que devolvería `unknown` al instante); un worker parado suele quedar en `done`.
 - `idle` al principio puede ser solo el arranque (el estado puede ser `idle` hasta que arranca la tarea): si no hay PR, ni commits en el worktree, ni actividad en `rex capture`, vuelve a esperar antes de tratarlo como escalación.
 - `done` / `idle`: comprueba el resultado con `gh pr list --head <rama>` y `gh pr view N --json isDraft,headRefOid,statusCheckRollup,labels,milestone`: PR abierto, labels y milestone, evidencia de `./build.sh ci`. Si el worker no abrió PR, lee su pantalla y su último mensaje: normalmente es una escalación suya (plan erróneo, dependencia nueva, CI rojo tras 2 intentos): decide con la lista del paso 5.
 - `blocked` / `error`: lee la pantalla. **Nunca respondas tú a un diálogo de permisos de otro agente** (no uses `rex send-key`, ni `rex do`/`rex api call`); con `blocked` y `kind=permission` (`rex block call -s w-<slug> program_status`) escala con el contexto.
@@ -57,7 +57,7 @@ En cada inventario, y siempre que te diga que he mergeado, busca worktrees y ram
 3. `git -C <worktree> status --short --ignored` está vacío salvo ficheros ignorados que reconozcas como regenerables (salidas de build); `--force` los borra.
 4. Para las ramas de respaldo (`pre-rebase-*`): lista cada una con su SHA (`git branch -vv --list 'pre-rebase-*'`) y bórrala solo si es ancestro del `headRefOid` (`git merge-base --is-ancestor <rama> <headRefOid>`); si no, escala.
 Entonces, desde la raíz y con `main` al día (`git pull --ff-only`):
-- Worker: `rex kill w-<slug>` y comprueba con `rex ls` que la sesión ya no está (en `allow` solo para nombres `w-*`). Hazlo antes de quitar el worktree.
+- Worker: `./build.sh worker-kill w-<slug>` y comprueba con `rex ls` que la sesión ya no está (en `allow` solo para nombres `w-*`). Hazlo antes de quitar el worktree.
 - Worktree: `./build.sh worktree-remove <rama>` (comprueba que el worktree y sus submódulos están limpios, y si no, no borra nada y sale con error; si sí, hace `git worktree remove --force` + `git worktree prune` + `git branch -D`). Se ejecuta desde la raíz de MAIN, tras las comprobaciones 1-3.
 - Rama local: ya la borra `worktree-remove`; `git branch -D <rama>` solo para ramas sin worktree (un squash no hace la rama «mergeada» para git, por eso `-D` y no `-d`; las comprobaciones son la garantía, y `git branch -D main*` está en `deny`).
 - Remoto: GitHub borra la rama al mergear (`delete_branch_on_merge`); solo `git fetch --prune`. Nunca `git push --delete`.
@@ -85,6 +85,6 @@ Pregúntame solo si ocurre alguno de estos casos; lo demás se resuelve y se res
 
 ## Reglas
 - Todo issue y PR con labels (`type:`, `area:`, `phase-N`) y milestone de su fase desde que se crean: `gh issue create`/`gh pr create` no se ejecutan sin ambos.
-- `allow`: `rex ls`, `rex whoami`, `rex new w-*`, `rex capture|send|kill` **solo para sesiones `w-*`**, `rex send-key` solo `enter`, y `./build.sh worker-state|worker-wait w-*`. `rex send-key` con otras teclas, `rex do`, `rex api call` y `rex run` no están en `allow`. Riesgo residual asumido: `rex new w-*` puede arrancar cualquier programa y ni los `deny` ni el guard analizan ese texto interior; se mitiga por convención (solo lanzas `claude` para tus workers).
+- `allow`: `rex ls`, `rex whoami`, `rex new w-*`, `rex capture|send` **solo para sesiones `w-*`**, `rex send-key` solo `enter`, y `./build.sh worker-state|worker-wait|worker-kill w-*` (`worker-kill` mata un único `w-*`; `rex kill` admite varias sesiones y no está en `allow`). `rex send-key` con otras teclas, `rex do`, `rex api call` y `rex run` no están en `allow`. Riesgo residual asumido: `rex new w-*` puede arrancar cualquier programa, `rex send|capture -s w-*` casa también con flags posteriores (`-s otra`, `-S otro-host`) y ni los `deny` ni el guard analizan ese texto interior; se mitiga por convención (solo lanzas `claude` para tus workers).
 - Sin mención a Claude/Anthropic ni `Co-Authored-By` en commits, PRs o issues.
 - El estado del trabajo vive en issues/PRs, no en la memoria de la sesión.

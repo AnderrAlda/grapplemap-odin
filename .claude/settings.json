@@ -39,7 +39,7 @@
       "Bash(rex capture -s w-*)",
       "Bash(rex send -s w-* *)",
       "Bash(rex send-key -s w-* enter)",
-      "Bash(rex kill w-*)",
+      "Bash(./build.sh worker-kill w-*)",
       "Bash(./build.sh worker-state w-*)",
       "Bash(./build.sh worker-wait w-*)"
     ],

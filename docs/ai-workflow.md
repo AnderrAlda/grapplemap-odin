@@ -60,7 +60,7 @@ La sesión `MAIN` (raíz del repo, en `main`, sin editar código; los workers se
    irreversible no cubierta por `allow`.
 Para que los workers no se detengan a pedir permiso, `git push`, `gh pr create/ready/edit/comment`, `gh issue create/edit/comment`,
 `gh api -X PATCH repos/{owner}/{repo}/pulls/*` (solo para editar el cuerpo de un PR cuando `gh pr edit` falla en un `gh` antiguo; `gh api` en general NO está en `allow`, porque podría hacer merges por la API)
-y estos comandos `rex` están en `allow` en `.claude/settings.json`: `ls`, `whoami`, `new w-*`, `capture|send|kill` **solo para sesiones `w-*`**, `send-key` solo con `enter`, más `./build.sh worker-state|worker-wait w-*`.
+y estos comandos `rex` están en `allow` en `.claude/settings.json`: `ls`, `whoami`, `new w-*`, `capture|send` **solo para sesiones `w-*`**, `./build.sh worker-kill` (un único `w-*`; `rex kill` admite varias sesiones y por eso no está en `allow`), `send-key` solo con `enter`, más `./build.sh worker-state|worker-wait w-*`.
 `rex send-key` con otras teclas, `rex do`, `rex api call` y `rex run` NO están en `allow`. Riesgo residual asumido: `rex new w-*` puede arrancar cualquier
 programa y ni los `deny` ni el guard analizan ese texto interior; se mitiga por convención (MAIN solo lanza `claude` para sus workers). Los `deny` (merge, force-push, push a `main`) siguen igual y el guard de push bloquea además
 `--mirror`, `--all` y `+refspec`.
