@@ -385,6 +385,7 @@ test_sdf_scene_build_counts :: proc(t: ^testing.T) {
 		built: Sdf_Scene
 		sdf_scene_build(sdf_test_position(), THEMES[.Night], &built)
 		_ = sdf_eval(built, 0, {0, 1, 0})
+		_, _ = sdf_eval_culled(built, 0, {0, 1, 0})
 		_ = sdf_player_bounds(built, 0)
 		buf: [SDF_PACK_FLOATS]f32
 		_ = sdf_pack(built, buf[:])
@@ -439,10 +440,13 @@ test_sdf_pack_layout :: proc(t: ^testing.T) {
 	s := sdf_test_scene()
 	buf: [SDF_PACK_FLOATS]f32
 	testing.expect_value(t, sdf_pack(s, buf[:]), SDF_PACK_FLOATS)
+	// The primitives' rows, then one row per limb and player (#264).
 	testing.expect_value(
 		t,
 		SDF_PACK_FLOATS,
-		core.PLAYER_COUNT * SDF_PRIMS_PER_PLAYER * SDF_TEXELS_PER_PRIM * 4,
+		(core.PLAYER_COUNT * SDF_PRIMS_PER_PLAYER + core.PLAYER_COUNT * SDF_LIMBS) *
+		SDF_TEXELS_PER_PRIM *
+		4,
 	)
 	first_cone, first_slab := -1, -1
 	for prim, i in s.prims[0][:s.count[0]] {
@@ -483,7 +487,8 @@ test_sdf_pack_pads_unused_slots :: proc(t: ^testing.T) {
 	s.count[1] = SDF_PRIMS_PER_PLAYER - 1
 	buf: [SDF_PACK_FLOATS]f32
 	testing.expect_value(t, sdf_pack(s, buf[:]), SDF_PACK_FLOATS)
-	last := buf[SDF_PACK_FLOATS - SDF_TEXELS_PER_PRIM * 4:]
+	// Player 1's last slot, the row before the limb rows.
+	last := buf[(SDF_LIMB_ROW0 - 1) * SDF_TEXELS_PER_PRIM * 4:][:SDF_TEXELS_PER_PRIM * 4]
 	// An empty slot is a sphere at the origin with radius −SDF_FAR, group Other, colour 0: never the nearest primitive.
 	for f, i in last[:15] {
 		want := i == 3 ? f32(-SDF_FAR) : 0
@@ -492,4 +497,16 @@ test_sdf_pack_pads_unused_slots :: proc(t: ^testing.T) {
 	tag := int(last[15])
 	testing.expect_value(t, Sdf_Kind(tag % 4), Sdf_Kind.Sphere)
 	testing.expect_value(t, Sdf_Group(tag / 4), Sdf_Group.Other)
+	// The limb ranges stop before the padding: the shader never visits it.
+	for limb in Sdf_Limb {
+		row := buf[(SDF_LIMB_ROW0 + SDF_LIMBS + int(limb)) * SDF_FLOATS_PER_PRIM:]
+		slots := row[SDF_LIMB_TEXEL_RANGE * SDF_FLOATS_PER_TEXEL:]
+		testing.expectf(
+			t,
+			slots[1] <= f32(s.count[1]) && slots[0] <= slots[1],
+			"%v: %v",
+			limb,
+			slots[:2],
+		)
+	}
 }

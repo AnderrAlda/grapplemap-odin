@@ -81,7 +81,8 @@ large uniform arrays, no filtering of float textures, no float render targets.
      `SMOOTH_K`'s value is tuned in deliverable 2 (`sdf.odin`).
 3. **The primitives go in an `RGBA32F` data texture**, read with `texelFetch` (no filtering), both players in one
    texture (about 54 primitives), uploaded per frame with `UpdateTexture`. No uniform arrays: they would hit ES 3.0's
-   uniform limits. The layout is `sdf_pack`'s, unit-tested.
+   uniform limits. The layout is `sdf_pack`'s, unit-tested. Since #264 it also holds, after the primitives, one row
+   per limb and player (`Sdf_Limb`: bounding sphere and slot range), for the exact limb cull of `sceneDist` and the AO.
 4. **One proxy box per player** (`sdf_player_bounds`: every primitive plus `SMOOTH_K`), drawn with **front-face
    culling, so only back faces** are rasterised.
    - The ray starts at `max(near plane, box entry)`, which also covers a camera inside the box.

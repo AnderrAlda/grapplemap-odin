@@ -239,10 +239,11 @@ GHOST_FRESNEL_POWER :: 2.5
 @(private)
 GHOST_FRESNEL_STRENGTH :: 0.45
 
-// The data texture holds `sdf_pack`'s output: one row per primitive slot (both players), one RGBA32F texel per packed
-// texel, so texel (x, y) is texel `y·SDF_TEXELS_PER_PRIM + x` of `sdf_pack`'s layout.
+// The data texture holds `sdf_pack`'s output: one row per primitive slot (both players) then one per limb and player
+// (#264), one RGBA32F texel per packed texel, so texel (x, y) is texel `y·SDF_TEXELS_PER_PRIM + x` of `sdf_pack`'s
+// layout.
 MODERN_DATA_WIDTH :: SDF_TEXELS_PER_PRIM
-MODERN_DATA_HEIGHT :: core.PLAYER_COUNT * SDF_PRIMS_PER_PLAYER
+MODERN_DATA_HEIGHT :: SDF_ROWS
 #assert(MODERN_DATA_WIDTH * MODERN_DATA_HEIGHT * SDF_FLOATS_PER_TEXEL == SDF_PACK_FLOATS)
 
 // DATA_TEXTURE_UNIT is the texture unit the data texture is bound to for the body and shadow passes (`sdfData`);
@@ -291,6 +292,10 @@ MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"SDF_GROUP_ATTACHED", f64(Sdf_Group.Attached), true},
 	{"SDF_GROUP_OTHER", f64(Sdf_Group.Other), true},
 	{"SDF_GROUP_COUNT", len(Sdf_Group), true},
+	{"SDF_LIMBS", SDF_LIMBS, true},
+	{"SDF_LIMB_ROW0", SDF_LIMB_ROW0, true},
+	{"SDF_LIMB_TEXEL_SPHERE", SDF_LIMB_TEXEL_SPHERE, true},
+	{"SDF_LIMB_TEXEL_RANGE", SDF_LIMB_TEXEL_RANGE, true},
 	{"MAX_STEPS", MAX_STEPS, true},
 	{"SMOOTH_K", SMOOTH_K, false},
 	{"SLAB_STEP_SCALE", SLAB_STEP_SCALE, false},
