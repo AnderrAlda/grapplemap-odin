@@ -127,6 +127,7 @@ cmd_test() {
 	bash tests/hooks/protect-paths.test.sh
 	bash tests/changelog/fragments.test.sh
 	bash tests/worktree/worktree.test.sh
+	bash tests/build/worker.test.sh
 	# The sandbox regression test runs this function nested; the nested run skips it and the Odin packages.
 	[ -n "${GM_IN_SANDBOX_REGRESSION:-}" ] && return 0
 	bash tests/lib/sandbox.test.sh
@@ -340,12 +341,63 @@ cmd_worktree_remove() {
 	echo "Removed worktree $wt and branch $branch"
 }
 
-# space-id <branch>: stable Herdr space id ("sp" + 32 hex) derived from the branch name, so a worker relaunched for the
-# same branch lands in the same space. Used by /orchestrate as the herdr.space label.
-cmd_space_id() {
-	local branch="${1:?usage: ./build.sh space-id <branch>}" hash
-	hash=$(printf '%s' "$branch" | git hash-object --stdin) || return 1
-	printf 'sp%s\n' "${hash:0:32}"
+# worker-state <w-name>: state of a worker's Rex session (#266): idle|working|done|blocked|error, or "unknown" when
+# the root program_status record is missing (e.g. a claude that does not publish OSC 7501). Fails when the session
+# does not exist. Only `w-*` sessions are accepted, so the permission rule for it cannot reach other sessions.
+worker_check() { # worker_check <name>: validates the name and the tools
+	case "${1:-}" in
+	w-?*) ;;
+	*) echo "error: worker name must start with 'w-' (got '${1:-}')" >&2; return 2 ;;
+	esac
+	command -v rex >/dev/null || { echo "error: rex not found in PATH" >&2; return 1; }
+	command -v jq >/dev/null || { echo "error: jq not found in PATH" >&2; return 1; }
+}
+
+cmd_worker_state() {
+	worker_check "${1:-}" || return
+	local out
+	out=$(rex block call -s "$1" program_status) || return 1
+	printf '%s' "$out" | jq -r '[.records[]? | select((.id // "") == "")][0].state // "unknown"'
+}
+
+# worker-wait <w-name> [--for DUR]: blocks until the worker's root program_status leaves "working" and prints the new
+# state; prints "timeout" (exit 0) after DUR (default 10m, `timeout` syntax). No polling: it follows `rex events`.
+# The stream is opened before the second state read; at the deadline the state is read once more, so a change that
+# slipped in between is not lost. Exit != 0 when the session is missing or the event stream ends early.
+cmd_worker_wait() {
+	local name="${1:-}" dur=10m state pid fd line rc
+	worker_check "$name" || return
+	shift
+	case "${1:-}" in
+	--for) dur="${2:?usage: ./build.sh worker-wait <w-name> [--for DUR]}" ;;
+	"") ;;
+	*) echo "usage: ./build.sh worker-wait <w-name> [--for DUR]" >&2; return 2 ;;
+	esac
+	state=$(cmd_worker_state "$name") || return 1
+	[ "$state" = working ] || { printf '%s\n' "$state"; return 0; }
+	exec {fd}< <(timeout "$dur" rex events -s "$name" --json 2>/dev/null)
+	pid=$!
+	state=$(cmd_worker_state "$name") || { kill "$pid" 2>/dev/null; return 1; }
+	[ "$state" = working ] || { kill "$pid" 2>/dev/null; exec {fd}<&-; printf '%s\n' "$state"; return 0; }
+	while IFS= read -r line <&"$fd"; do
+		state=$(printf '%s' "$line" | jq -r '
+			.payload.event.payload
+			| select(.name == "program_status_changed" and ((.payload.id // "") == ""))
+			| .payload.record.state | select(. != "working")') || continue
+		[ -z "$state" ] && continue
+		kill "$pid" 2>/dev/null
+		exec {fd}<&-
+		printf '%s\n' "$state"
+		return 0
+	done
+	exec {fd}<&-
+	wait "$pid" 2>/dev/null && rc=0 || rc=$?
+	# Deadline (timeout exits 124) or a cut stream: decide by a last state read.
+	state=$(cmd_worker_state "$name") || return 1
+	[ "$state" = working ] || { printf '%s\n' "$state"; return 0; }
+	if [ "$rc" -eq 124 ]; then echo timeout; return 0; fi
+	echo "error: rex events for $name ended early (server restarted?)" >&2
+	return 1
 }
 
 # oracle [--sample]|--full|--update-full-hashes|--test|--images: runs the oracle dumper (tools/oracle, #34, #35) in
@@ -532,10 +584,11 @@ golden-measure-inner) cmd_golden_measure_inner "$@" ;;
 ci) cmd_ci ;;
 worktree) cmd_worktree "$@" ;;
 worktree-remove) cmd_worktree_remove "$@" ;;
-space-id) cmd_space_id "$@" ;;
+worker-state) cmd_worker_state "$@" ;;
+worker-wait) cmd_worker_wait "$@" ;;
 oracle) cmd_oracle "$@" ;;
 *)
-	echo "usage: ./build.sh {setup|check|changelog-check [dir]|fmt|fmt-check|debug|release|run|test|test-golden [--update]|golden-measure [lines|quads] [16|raylib]|bench|bench-render|ci|worktree <branch>|worktree-remove <branch>|space-id <branch>|oracle [--sample]|--full|--update-full-hashes|--test|--images}"
+	echo "usage: ./build.sh {setup|check|changelog-check [dir]|fmt|fmt-check|debug|release|run|test|test-golden [--update]|golden-measure [lines|quads] [16|raylib]|bench|bench-render|ci|worktree <branch>|worktree-remove <branch>|worker-state <w-name>|worker-wait <w-name> [--for DUR]|oracle [--sample]|--full|--update-full-hashes|--test|--images}"
 	exit 2
 	;;
 esac

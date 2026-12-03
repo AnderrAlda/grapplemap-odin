@@ -32,15 +32,16 @@
       "Bash(gh issue edit *)",
       "Bash(gh issue comment *)",
       "Bash(git worktree list *)",
-      "Bash(hc ls)",
-      "Bash(hc ls *)",
-      "Bash(hc get *)",
-      "Bash(hc read *)",
-      "Bash(hc wait *)",
-      "Bash(hc send w-*)",
-      "Bash(hc kill w-*)",
-      "Bash(hc rm w-*)",
-      "Bash(hc run --bg *)"
+      "Bash(rex ls)",
+      "Bash(rex ls *)",
+      "Bash(rex whoami *)",
+      "Bash(rex new w-* *)",
+      "Bash(rex capture -s w-*)",
+      "Bash(rex send -s w-* *)",
+      "Bash(rex send-key -s w-* enter)",
+      "Bash(rex kill w-*)",
+      "Bash(./build.sh worker-state w-*)",
+      "Bash(./build.sh worker-wait w-*)"
     ],
     "ask": [
       "Bash(gh release create *)",
@@ -51,7 +52,6 @@
     ],
     "deny": [
       "Bash(git branch -D main*)",
-      "Bash(hc send *--force*)",
       "Bash(git push --force*)",
       "Bash(git push origin main*)",
       "Bash(git push * main)",
