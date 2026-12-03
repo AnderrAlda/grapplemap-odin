@@ -215,7 +215,8 @@ Ghost :: enum {
 }
 #assert(len(Ghost) == core.PLAYER_COUNT + 1)
 
-// ghost_player is the render slot `g` names; `ok` = false for `.None`.
+// ghost_player is the render slot `g` names; `ok` = false for `.None`. Public: `ui`'s tests check which body that
+// slot holds.
 ghost_player :: proc(g: Ghost) -> (p: int, ok: bool) {
 	switch g {
 	case .None:
@@ -835,13 +836,15 @@ gl_restore_state :: proc(s: Gl_Saved_State) {
 // `ghost` != `.None`: pass 4 skips that player and pass 5, last, draws it with the same shader in ghost mode (uniform
 // `ghost`): alpha `ghost_alpha` blended `SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, depth test on and depth write off (the
 // opaque body behind it shows through; in front, it hides it), alpha-to-coverage off (coverage would turn the
-// translucency into screen-door); the near-miss coverage, with `aa`, multiplies the alpha instead. The single march
-// stops at the front surface, so a pixel blends the ghost once. Passes 2 and the AO still see both players.
+// translucency into screen-door); the near-miss coverage, with `aa`, multiplies the alpha instead (the box keeps its
+// `proxy_aa_margin`, so where a near miss lies over the opaque partner the ghost's edge is a faint ring of
+// GHOST_ALPHA × coverage). The single march stops at the front surface, so a pixel blends the ghost once. Pass 2
+// and the AO still see both players.
 // Call between `BeginDrawing`/`EndDrawing` or `BeginTextureMode`/`EndTextureMode`; raylib's batch is flushed first and
 // the GL state it changes (culling and cull face, depth test/func/mask, colour mask, alpha-to-coverage, blending and
-// its func and equation, active texture, the data and shadow units' textures, VAO and array-buffer bindings, draw and read framebuffers,
-// viewport) restored. An empty viewport (height 0, e.g. a minimised
-// window) draws the background only.
+// its func and equation, active texture, the data and shadow units' textures, VAO and array-buffer bindings, draw and
+// read framebuffers, viewport) restored. An empty viewport (height 0, e.g. a minimised window) draws the background
+// only.
 modern_draw_scene :: proc(
 	r: ^Modern_Renderer,
 	pos: core.Position,

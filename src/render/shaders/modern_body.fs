@@ -1,11 +1,11 @@
 #version 330
 // Modern renderer, passes 4 and 5 (the ghost, `ghost` = 1; ADR 0008 d10): raymarch one player's SDF inside its proxy
-// box (ADR 0008 d1-d4, d7, d8). The distance is `sdf_eval`'s formula (src/render/sdf.odin), read from `sdf_pack`'s data texture; the ray entry is
-// `ray_box_entry` + `march_start`, the edge alpha `aa_coverage` and the depth `frag_depth` (src/render/modern.odin),
-// their CPU mirrors. The SDF and its box (`sceneDist`, `sceneNormal`, `rayBox`; uniforms `player`, `boxMin`,
-// `boxMax`) are modern_sdf.glsl over modern_sdf_data.glsl (`sdfData`), the shadow lookup (`shadowFactor`)
-// modern_shadow_lookup.glsl and the AO over both players (`aoFactor`) modern_ao.glsl, all inserted by
-// `modern_shader_source` after the #define block.
+// box (ADR 0008 d1-d4, d7, d8). The distance is `sdf_eval`'s formula (src/render/sdf.odin), read from `sdf_pack`'s
+// data texture; the ray entry is `ray_box_entry` + `march_start`, the edge alpha `aa_coverage`, the ghost's alpha
+// `ghost_alpha` and the depth `frag_depth` (src/render/modern.odin), their CPU mirrors. The SDF and its box
+// (`sceneDist`, `sceneNormal`, `rayBox`; uniforms `player`, `boxMin`, `boxMax`) are modern_sdf.glsl over
+// modern_sdf_data.glsl (`sdfData`), the shadow lookup (`shadowFactor`) modern_shadow_lookup.glsl and the AO over both
+// players (`aoFactor`) modern_ao.glsl, all inserted by `modern_shader_source` after the #define block.
 
 in vec3 vWorld; // a back face of the proxy box: the ray's exit side
 

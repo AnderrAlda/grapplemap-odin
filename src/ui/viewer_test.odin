@@ -313,33 +313,6 @@ test_cycle_ghost :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_viewer_ghost_slot :: proc(t: ^testing.T) {
-	// The ghost is named by colour (phase 4 spec): "player 0" is the body drawn in player 0's colour. `viewer_update`
-	// swaps the position arrays (core.swap_players) and mirror keeps each player in its array, while
-	// sdf_scene_build colours slot p with theme.players[p]; so the colour's slot never moves.
-	g := test_graph()
-	v: Viewer
-	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
-	defer viewer_destroy(&v)
-	viewer_set_style(&v, .Modern, true)
-	for ghost in render.Ghost {
-		for swap in ([]bool{false, true}) {
-			for mirror in ([]bool{false, true}) {
-				v.ghost, v.swap, v.mirror = ghost, swap, mirror
-				testing.expectf(
-					t,
-					viewer_ghost_slot(&v) == ghost,
-					"ghost %v swap %v mirror %v",
-					ghost,
-					swap,
-					mirror,
-				)
-			}
-		}
-	}
-}
-
-@(test)
 test_enum_next :: proc(t: ^testing.T) {
 	// Declaration order, wrapping; no assumption that the values are 0..n-1.
 	Holey :: enum {
@@ -351,4 +324,51 @@ test_enum_next :: proc(t: ^testing.T) {
 	testing.expect_value(t, enum_next(Holey.B), Holey.C)
 	testing.expect_value(t, enum_next(Holey.C), Holey.A)
 	testing.expect_value(t, enum_next(render.Theme_Id.Classic), render.Theme_Id.Night)
+}
+
+@(test)
+test_ghost_follows_colour :: proc(t: ^testing.T) {
+	// End to end, for every swap × mirror: the slot `viewer_ghost_slot` names holds the body drawn in the ghost's
+	// colour (sdf_scene_build), and with swap on that body is the other athlete.
+	g := test_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	viewer_set_style(&v, .Modern, true)
+	theme := render.THEMES[.Night]
+	colour := [render.Ghost]int {
+		.None     = -1,
+		.Player_0 = 0,
+		.Player_1 = 1,
+	}
+	base := viewer_update(&v, &g, 0) // neither mirror nor swap
+	scene: render.Sdf_Scene
+	for swap in ([]bool{false, true}) {
+		for mirror in ([]bool{false, true}) {
+			v.swap, v.mirror = swap, mirror
+			shown := viewer_update(&v, &g, 0)
+			render.sdf_scene_build(shown, theme, &scene)
+			want := core.mirror(base) if mirror else base
+			for ghost in ([]render.Ghost{.Player_0, .Player_1}) {
+				v.ghost = ghost
+				slot, ok := render.ghost_player(viewer_ghost_slot(&v))
+				testing.expect(t, ok)
+				c := colour[ghost]
+				for prim in scene.prims[slot][:scene.count[slot]] {
+					testing.expect_value(t, prim.color, theme.players[c])
+				}
+				athlete := 1 - c if swap else c
+				testing.expectf(
+					t,
+					shown[slot] == want[athlete],
+					"ghost %v swap %v mirror %v: slot %d is not athlete %d",
+					ghost,
+					swap,
+					mirror,
+					slot,
+					athlete,
+				)
+			}
+		}
+	}
 }

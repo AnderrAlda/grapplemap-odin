@@ -199,6 +199,7 @@ viewer_apply :: proc(v: ^Viewer, g: ^core.Graph, a: Action) -> core.Error {
 
 // enum_next is the value after `x` in declaration order, the last wrapping to the first (`Cycle_Theme`,
 // `Cycle_Ghost`); it does not assume the values are 0..n-1.
+@(private)
 enum_next :: proc(x: $T) -> T where intrinsics.type_is_enum(T) {
 	values := reflect.enum_field_values(T)
 	for v, i in values {
