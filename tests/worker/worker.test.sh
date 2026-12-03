@@ -122,6 +122,13 @@ check "wait: event then stream end -> done" $?
 [ $? -ne 0 ]
 check "wait: invalid duration rejected" $?
 
+out=$(FAKE_RECORDS=$(rec working) "$B" worker-wait w-x --for 0 2>&1)
+[ "$out" = timeout ]
+check "wait: --for 0 -> timeout at once" $?
+out=$(FAKE_RECORDS=$(rec working) FAKE_EVENTS="$SANDBOX/ev1" "$B" worker-wait w-x --for 08s 2>&1)
+[ "$out" = done ]
+check "wait: leading zero duration (08s) accepted" $?
+
 # missing tools
 mkdir -p "$SANDBOX/empty"
 out=$(PATH="$SANDBOX/empty:/usr/bin:/bin" "$B" worker-state w-x 2>&1)

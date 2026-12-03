@@ -373,7 +373,7 @@ cmd_worker_kill() {
 # The stream is opened before the second state read; at the deadline the state is read once more, so a change that
 # slipped in between is not lost. Exit != 0 when the session is missing or the event stream ends early.
 cmd_worker_wait() {
-	local name="${1:-}" dur=10m secs state pid fd line rc end
+	local name="${1:-}" dur=10m secs state pid line rc end left fifo
 	worker_check "$name" || return
 	shift
 	case "${1:-}" in
@@ -383,19 +383,25 @@ cmd_worker_wait() {
 	esac
 	# DUR: <n>[s|m|h]. Deadline kept with bash's `read -t`, so no GNU `timeout` is needed (absent on macOS).
 	[[ "$dur" =~ ^([0-9]+)([smh]?)$ ]] || { echo "error: bad duration '$dur' (use <n>[s|m|h])" >&2; return 2; }
-	secs=${BASH_REMATCH[1]}
+	secs=$((10#${BASH_REMATCH[1]}))
 	case "${BASH_REMATCH[2]}" in m) secs=$((secs * 60)) ;; h) secs=$((secs * 3600)) ;; esac
 	state=$(cmd_worker_state "$name") || return 1
 	[ "$state" = working ] || { printf '%s\n' "$state"; return 0; }
-	exec {fd}< <(exec rex events -s "$name" --json 2>/dev/null)
+	# A FIFO and a fixed fd (not `{fd}`/`$!` of a process substitution) so it also runs on macOS's bash 3.2.
+	fifo=$(mktemp -u "${TMPDIR:-/tmp}/worker-wait.XXXXXX") || return 1
+	mkfifo "$fifo" || return 1
+	rex events -s "$name" --json >"$fifo" 2>/dev/null &
 	pid=$!
-	trap "kill $pid 2>/dev/null || true" EXIT
+	trap "kill $pid 2>/dev/null || true; rm -f '$fifo'" EXIT
+	exec 3<"$fifo"
 	state=$(cmd_worker_state "$name") || { kill "$pid" 2>/dev/null || true; return 1; }
-	[ "$state" = working ] || { kill "$pid" 2>/dev/null || true; exec {fd}<&-; printf '%s\n' "$state"; return 0; }
+	[ "$state" = working ] || { kill "$pid" 2>/dev/null || true; exec 3<&-; printf '%s\n' "$state"; return 0; }
 	end=$((SECONDS + secs))
 	rc=0
-	while [ "$SECONDS" -lt "$end" ]; do
-		IFS= read -r -t $((end - SECONDS)) line <&"$fd" && rc=0 || rc=$?
+	while :; do
+		left=$((end - SECONDS))
+		[ "$left" -gt 0 ] || { rc=0; break; }
+		IFS= read -r -t "$left" line <&3 && rc=0 || rc=$?
 		[ "$rc" -eq 0 ] || break
 		state=$(printf '%s' "$line" | jq -r '
 			.payload.event.payload
@@ -403,12 +409,12 @@ cmd_worker_wait() {
 			| .payload.record.state | select(. != "working")') || continue
 		[ -z "$state" ] && continue
 		kill "$pid" 2>/dev/null || true
-		exec {fd}<&-
+		exec 3<&-
 		printf '%s\n' "$state"
 		return 0
 	done
 	kill "$pid" 2>/dev/null || true
-	exec {fd}<&-
+	exec 3<&-
 	# Deadline (loop exhausted, or read timed out: rc > 128) or a cut stream (EOF): decide by a last state read.
 	state=$(cmd_worker_state "$name") || return 1
 	[ "$state" = working ] || { printf '%s\n' "$state"; return 0; }
