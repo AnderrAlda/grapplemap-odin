@@ -173,6 +173,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 					aspect,
 					render.THEMES[v.theme],
 					true,
+					ui.viewer_ghost_slot(&v),
 				); err != .None {
 					rl.EndDrawing()
 					fmt.eprintfln("error: draw: %v", err)

@@ -13,7 +13,8 @@ import "vendor:raylib/rlgl"
 // Modern render path (ADR 0008; phase 4 spec, `modern.odin`): pass 1 (gradient background), pass 2 (the shadow map:
 // both players' SDFs marched from the key, shadow.odin), pass 3 (the procedural tatami) and pass 4 (opaque players:
 // each player's proxy box raymarching its SDF from the per-frame data texture), with alpha-to-coverage edges when `aa`
-// is on (ADR 0008 d8). Passes 3 and 4 sample the shadow map with PCF. AO is #237's next PR.
+// is on (ADR 0008 d8), then pass 5 (the ghost player, if any: alpha-blended, ADR 0008 d10). Passes 3, 4 and 5 sample
+// the shadow map with PCF and the analytic AO (ao.odin).
 
 // Render_Style picks the render path: `.Reference` = the original's look (reference.odin), `.Modern` = this file.
 Render_Style :: enum {
@@ -73,6 +74,7 @@ Body_Uniform :: enum {
 	Shadow_View_Proj,
 	Ao_Min,
 	Ao_Max,
+	Ghost,
 }
 
 @(private, rodata)
@@ -94,6 +96,7 @@ BODY_UNIFORM_NAMES := [Body_Uniform]cstring {
 	.Shadow_View_Proj = UNIFORM_SHADOW_VIEW_PROJ,
 	.Ao_Min           = UNIFORM_AO_MIN,
 	.Ao_Max           = UNIFORM_AO_MAX,
+	.Ghost            = "ghost",
 }
 
 // The data texture's sampler (modern_sdf_data.glsl), in the body, shadow and mat programs.
@@ -202,6 +205,40 @@ NORMAL_EPS :: 0.0005
 @(private)
 RIM_POWER :: 3.0
 
+// Ghost picks the player drawn translucent by pass 5 (ADR 0008 d10), by render slot: slot p is the body in
+// `theme.players[p]`'s colour (sdf_scene_build). An enum rather than `Maybe(int)`: the zero value is "no ghost" (the
+// default), it cycles in declaration order like `Theme_Id`, and it cannot name a slot that does not exist.
+Ghost :: enum {
+	None,
+	Player_0,
+	Player_1,
+}
+#assert(len(Ghost) == core.PLAYER_COUNT + 1)
+
+// ghost_player is the render slot `g` names; `ok` = false for `.None`. Public: `ui`'s tests check which body that
+// slot holds.
+ghost_player :: proc(g: Ghost) -> (p: int, ok: bool) {
+	switch g {
+	case .None:
+		return 0, false
+	case .Player_0:
+		return 0, true
+	case .Player_1:
+		return 1, true
+	}
+	return 0, false
+}
+
+// The ghost's alpha (pass 5, `ghost_alpha`): GHOST_ALPHA facing the camera, plus a fresnel term
+// `GHOST_FRESNEL_STRENGTH·(1 − n·v)^GHOST_FRESNEL_POWER` so its silhouette reads brighter than its inside. Our values
+// (spec: ≈ 0.4), chosen on the screenshots; none is a STRUCTURAL_LITERALS value, so the GLSL grep still sees them.
+@(private)
+GHOST_ALPHA :: 0.4
+@(private)
+GHOST_FRESNEL_POWER :: 2.5
+@(private)
+GHOST_FRESNEL_STRENGTH :: 0.45
+
 // The data texture holds `sdf_pack`'s output: one row per primitive slot (both players), one RGBA32F texel per packed
 // texel, so texel (x, y) is texel `y·SDF_TEXELS_PER_PRIM + x` of `sdf_pack`'s layout.
 MODERN_DATA_WIDTH :: SDF_TEXELS_PER_PRIM
@@ -274,6 +311,9 @@ MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"SHADOW_PCF_RADIUS", SHADOW_PCF_RADIUS, true},
 	{"AO_MAX_DIST", AO_MAX_DIST, false},
 	{"AO_STRENGTH", AO_STRENGTH, false},
+	{"GHOST_ALPHA", GHOST_ALPHA, false},
+	{"GHOST_FRESNEL_POWER", GHOST_FRESNEL_POWER, false},
+	{"GHOST_FRESNEL_STRENGTH", GHOST_FRESNEL_STRENGTH, false},
 }
 
 // glsl_define_value writes `d.value` as GLSL source into `buf`: an int, or the shortest f64 round-trip text with a
@@ -707,6 +747,8 @@ Gl_Saved_State :: struct {
 	shadow_texture:                                           i32, // SHADOW_TEXTURE_UNIT's binding
 	draw_fbo, read_fbo:                                       i32, // the window's (0) or BeginTextureMode's
 	viewport:                                                 [4]i32,
+	blend_src_rgb, blend_dst_rgb, blend_src_a, blend_dst_a:   i32, // pass 5 sets the blend func
+	blend_eq_rgb, blend_eq_a:                                 i32,
 }
 
 @(private = "file")
@@ -729,6 +771,12 @@ gl_save_state :: proc() -> (s: Gl_Saved_State) {
 	gl.GetIntegerv(gl.VIEWPORT, &s.viewport[0])
 	gl.GetIntegerv(gl.VERTEX_ARRAY_BINDING, &s.vao)
 	gl.GetIntegerv(gl.ARRAY_BUFFER_BINDING, &s.vbo)
+	gl.GetIntegerv(gl.BLEND_SRC_RGB, &s.blend_src_rgb)
+	gl.GetIntegerv(gl.BLEND_DST_RGB, &s.blend_dst_rgb)
+	gl.GetIntegerv(gl.BLEND_SRC_ALPHA, &s.blend_src_a)
+	gl.GetIntegerv(gl.BLEND_DST_ALPHA, &s.blend_dst_a)
+	gl.GetIntegerv(gl.BLEND_EQUATION_RGB, &s.blend_eq_rgb)
+	gl.GetIntegerv(gl.BLEND_EQUATION_ALPHA, &s.blend_eq_a)
 	return
 }
 
@@ -755,6 +803,13 @@ gl_restore_state :: proc(s: Gl_Saved_State) {
 	gl_set(gl.DEPTH_TEST, s.depth_test)
 	gl_set(gl.SAMPLE_ALPHA_TO_COVERAGE, s.alpha_to_coverage)
 	gl_set(gl.BLEND, s.blend)
+	gl.BlendFuncSeparate(
+		u32(s.blend_src_rgb),
+		u32(s.blend_dst_rgb),
+		u32(s.blend_src_a),
+		u32(s.blend_dst_a),
+	)
+	gl.BlendEquationSeparate(u32(s.blend_eq_rgb), u32(s.blend_eq_a))
 	gl.DepthMask(s.depth_mask)
 	gl.ColorMask(s.color_mask[0], s.color_mask[1], s.color_mask[2], s.color_mask[3])
 	gl.DepthFunc(u32(s.depth_func))
@@ -778,11 +833,18 @@ gl_restore_state :: proc(s: Gl_Saved_State) {
 // analytic AO of both players' primitives (ao.odin; the data texture, inside `ao_bounds`).
 // `aa` on (a window with MSAA; ADR 0008 d8) = alpha-to-coverage on and a near miss within one pixel footprint writes
 // its coverage (`aa_coverage`), the boxes grown by `proxy_aa_margin`; `aa` off (offscreen) = every miss discarded.
+// `ghost` != `.None`: pass 4 skips that player and pass 5, last, draws it with the same shader in ghost mode (uniform
+// `ghost`): alpha `ghost_alpha` blended `SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, depth test on and depth write off (the
+// opaque body behind it shows through; in front, it hides it), alpha-to-coverage off (coverage would turn the
+// translucency into screen-door); the near-miss coverage, with `aa`, multiplies the alpha instead (the box keeps its
+// `proxy_aa_margin`, so where a near miss lies over the opaque partner the ghost's edge is a faint ring of
+// GHOST_ALPHA × coverage). The single march stops at the front surface, so a pixel blends the ghost once. Pass 2
+// and the AO still see both players.
 // Call between `BeginDrawing`/`EndDrawing` or `BeginTextureMode`/`EndTextureMode`; raylib's batch is flushed first and
-// the GL state it changes (culling and cull face, depth test/func/mask, colour mask, alpha-to-coverage, blending,
-// active texture, the data and shadow units' textures, VAO and array-buffer bindings, draw and read framebuffers,
-// viewport) restored. An empty viewport (height 0, e.g. a minimised
-// window) draws the background only.
+// the GL state it changes (culling and cull face, depth test/func/mask, colour mask, alpha-to-coverage, blending and
+// its func and equation, active texture, the data and shadow units' textures, VAO and array-buffer bindings, draw and
+// read framebuffers, viewport) restored. An empty viewport (height 0, e.g. a minimised window) draws the background
+// only.
 modern_draw_scene :: proc(
 	r: ^Modern_Renderer,
 	pos: core.Position,
@@ -790,6 +852,7 @@ modern_draw_scene :: proc(
 	aspect: f64,
 	theme: Theme,
 	aa: bool,
+	ghost: Ghost,
 ) -> Modern_Error {
 	rlgl.DrawRenderBatchActive()
 	sdf_scene_build(pos, theme, &r.scene)
@@ -979,13 +1042,31 @@ modern_draw_scene :: proc(
 		1,
 	)
 	gl.BindVertexArray(r.proxy_vao)
-	for box, p in boxes {
+	draw_body :: proc(r: ^Modern_Renderer, box: Aabb, p: int, ghost: bool) {
 		lo, hi := v3_to_f32(box.min), v3_to_f32(box.max)
-		player := c.int(p)
+		player, ghost_on := c.int(p), c.int(ghost ? 1 : 0)
 		rlgl.SetUniform(r.loc_body[.Player], &player, c.int(rl.ShaderUniformDataType.INT), 1)
+		rlgl.SetUniform(r.loc_body[.Ghost], &ghost_on, c.int(rl.ShaderUniformDataType.INT), 1)
 		rlgl.SetUniform(r.loc_body[.Box_Min], &lo, c.int(rl.ShaderUniformDataType.VEC3), 1)
 		rlgl.SetUniform(r.loc_body[.Box_Max], &hi, c.int(rl.ShaderUniformDataType.VEC3), 1)
 		gl.DrawArrays(gl.TRIANGLES, i32(p * PROXY_BOX_VERTICES), PROXY_BOX_VERTICES)
+	}
+	ghost_slot, has_ghost := ghost_player(ghost)
+	for box, p in boxes {
+		if !(has_ghost && p == ghost_slot) {
+			draw_body(r, box, p, false)
+		}
+	}
+
+	// Pass 5: the ghost, last, over everything opaque. Same shader, program and uniforms as pass 4 but `ghost`; the
+	// front-face culling, depth func and colour mask (no alpha write) carry over from pass 4.
+	if has_ghost {
+		gl.Disable(gl.SAMPLE_ALPHA_TO_COVERAGE)
+		gl.Enable(gl.BLEND)
+		gl.BlendEquation(gl.FUNC_ADD)
+		gl.BlendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+		gl.DepthMask(false)
+		draw_body(r, boxes[ghost_slot], ghost_slot, true)
 	}
 	rlgl.DisableShader()
 	return .None
@@ -1099,6 +1180,18 @@ aa_coverage :: proc(closest: f64) -> (alpha: f64, keep: bool) {
 		return 0, false
 	}
 	return 1 - max(closest, 0), true
+}
+
+// ghost_alpha is pass 5's fragment alpha: `coverage` (aa_coverage on a near miss, 1 on a hit) times
+// `min(GHOST_ALPHA + GHOST_FRESNEL_STRENGTH·facing^GHOST_FRESNEL_POWER, 1)`, `facing` = 1 − n·v clamped to [0, 1]
+// (0 facing the camera, 1 edge-on). modern_body.fs does the same when `ghost` is 1.
+@(private)
+ghost_alpha :: proc(facing, coverage: f64) -> f64 {
+	f := clamp(facing, 0, 1)
+	return(
+		coverage *
+		min(GHOST_ALPHA + GHOST_FRESNEL_STRENGTH * math.pow(f, GHOST_FRESNEL_POWER), 1) \
+	)
 }
 
 // proxy_aa_margin is how much a proxy box grows when `aa` is on, so it contains every near miss that gets coverage:

@@ -1,11 +1,11 @@
 #version 330
-// Modern renderer, pass 4: raymarch one player's SDF inside its proxy box (ADR 0008 d1-d4, d7, d8). The distance is
-// `sdf_eval`'s formula (src/render/sdf.odin), read from `sdf_pack`'s data texture; the ray entry is
-// `ray_box_entry` + `march_start`, the edge alpha `aa_coverage` and the depth `frag_depth` (src/render/modern.odin),
-// their CPU mirrors. The SDF and its box (`sceneDist`, `sceneNormal`, `rayBox`; uniforms `player`, `boxMin`,
-// `boxMax`) are modern_sdf.glsl over modern_sdf_data.glsl (`sdfData`), the shadow lookup (`shadowFactor`)
-// modern_shadow_lookup.glsl and the AO over both players (`aoFactor`) modern_ao.glsl, all inserted by
-// `modern_shader_source` after the #define block.
+// Modern renderer, passes 4 and 5 (the ghost, `ghost` = 1; ADR 0008 d10): raymarch one player's SDF inside its proxy
+// box (ADR 0008 d1-d4, d7, d8). The distance is `sdf_eval`'s formula (src/render/sdf.odin), read from `sdf_pack`'s
+// data texture; the ray entry is `ray_box_entry` + `march_start`, the edge alpha `aa_coverage`, the ghost's alpha
+// `ghost_alpha` and the depth `frag_depth` (src/render/modern.odin), their CPU mirrors. The SDF and its box
+// (`sceneDist`, `sceneNormal`, `rayBox`; uniforms `player`, `boxMin`, `boxMax`) are modern_sdf.glsl over
+// modern_sdf_data.glsl (`sdfData`), the shadow lookup (`shadowFactor`) modern_shadow_lookup.glsl and the AO over both
+// players (`aoFactor`) modern_ao.glsl, all inserted by `modern_shader_source` after the #define block.
 
 in vec3 vWorld; // a back face of the proxy box: the ray's exit side
 
@@ -18,6 +18,7 @@ uniform vec3 rimDir;
 uniform vec4 lightStrength; // key, fill, rim, ambient (Theme)
 uniform int aa; // 1 = alpha-to-coverage edges (window with MSAA), 0 = every miss discarded (offscreen; ADR 0008 d8)
 uniform float pixelScale; // pixel footprint per metre (pixel_footprint_scale), times t along the ray
+uniform int ghost; // 1 = pass 5: this player is the ghost, its alpha is ghost_alpha (blended, no alpha-to-coverage)
 
 out vec4 fragColor;
 
@@ -63,7 +64,10 @@ void main() {
     float ao = aoFactor(p, n);
     float diffuse = (lightStrength.w + lightStrength.y * max(dot(n, fillDir), 0.0)) * ao + key;
     // Clamped: f32 can give n·v slightly above 1, and pow of a negative base is undefined (NaN on some drivers).
-    float rim = lightStrength.z * pow(clamp(1.0 - dot(n, -rd), 0.0, 1.0), RIM_POWER) * max(dot(n, rimDir), 0.0);
+    float facing = clamp(1.0 - dot(n, -rd), 0.0, 1.0);
+    float rim = lightStrength.z * pow(facing, RIM_POWER) * max(dot(n, rimDir), 0.0);
+    // ghost_alpha: the coverage (1 on a hit) times the ghost's alpha, brighter toward the silhouette (fresnel).
+    if (ghost == 1) alpha *= min(GHOST_ALPHA + GHOST_FRESNEL_STRENGTH * pow(facing, GHOST_FRESNEL_POWER), 1.0);
     fragColor = vec4(base * diffuse + vec3(rim), alpha);
 
     vec4 clip = mvp * vec4(p, 1.0); // frag_depth, under the current depth range
