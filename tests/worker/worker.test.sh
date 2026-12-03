@@ -118,6 +118,10 @@ out=$(FAKE_RECORDS=$(rec working) FAKE_EVENTS="$SANDBOX/ev3" FAKE_EVENTS_HOLD=0 
 [ "$out" = done ]
 check "wait: event then stream end -> done" $?
 
+"$B" worker-wait w-x --for abc >/dev/null 2>&1
+[ $? -ne 0 ]
+check "wait: invalid duration rejected" $?
+
 # missing tools
 mkdir -p "$SANDBOX/empty"
 out=$(PATH="$SANDBOX/empty:/usr/bin:/bin" "$B" worker-state w-x 2>&1)

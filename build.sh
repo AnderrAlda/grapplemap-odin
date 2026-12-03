@@ -369,11 +369,11 @@ cmd_worker_kill() {
 }
 
 # worker-wait <w-name> [--for DUR]: blocks until the worker's root program_status leaves "working" and prints the new
-# state; prints "timeout" (exit 0) after DUR (default 10m, `timeout` syntax). No polling: it follows `rex events`.
+# state; prints "timeout" (exit 0) after DUR (<n>[s|m|h], default 10m). No polling: it follows `rex events`.
 # The stream is opened before the second state read; at the deadline the state is read once more, so a change that
 # slipped in between is not lost. Exit != 0 when the session is missing or the event stream ends early.
 cmd_worker_wait() {
-	local name="${1:-}" dur=10m state pid fd line rc
+	local name="${1:-}" dur=10m secs state pid fd line rc end
 	worker_check "$name" || return
 	shift
 	case "${1:-}" in
@@ -381,14 +381,22 @@ cmd_worker_wait() {
 	"") ;;
 	*) echo "usage: ./build.sh worker-wait <w-name> [--for DUR]" >&2; return 2 ;;
 	esac
+	# DUR: <n>[s|m|h]. Deadline kept with bash's `read -t`, so no GNU `timeout` is needed (absent on macOS).
+	[[ "$dur" =~ ^([0-9]+)([smh]?)$ ]] || { echo "error: bad duration '$dur' (use <n>[s|m|h])" >&2; return 2; }
+	secs=${BASH_REMATCH[1]}
+	case "${BASH_REMATCH[2]}" in m) secs=$((secs * 60)) ;; h) secs=$((secs * 3600)) ;; esac
 	state=$(cmd_worker_state "$name") || return 1
 	[ "$state" = working ] || { printf '%s\n' "$state"; return 0; }
-	exec {fd}< <(timeout "$dur" rex events -s "$name" --json 2>/dev/null)
+	exec {fd}< <(exec rex events -s "$name" --json 2>/dev/null)
 	pid=$!
 	trap "kill $pid 2>/dev/null || true" EXIT
 	state=$(cmd_worker_state "$name") || { kill "$pid" 2>/dev/null || true; return 1; }
 	[ "$state" = working ] || { kill "$pid" 2>/dev/null || true; exec {fd}<&-; printf '%s\n' "$state"; return 0; }
-	while IFS= read -r line <&"$fd"; do
+	end=$((SECONDS + secs))
+	rc=0
+	while [ "$SECONDS" -lt "$end" ]; do
+		IFS= read -r -t $((end - SECONDS)) line <&"$fd" && rc=0 || rc=$?
+		[ "$rc" -eq 0 ] || break
 		state=$(printf '%s' "$line" | jq -r '
 			.payload.event.payload
 			| select(.name == "program_status_changed" and ((.payload.id // "") == ""))
@@ -399,12 +407,12 @@ cmd_worker_wait() {
 		printf '%s\n' "$state"
 		return 0
 	done
+	kill "$pid" 2>/dev/null || true
 	exec {fd}<&-
-	wait "$pid" 2>/dev/null && rc=0 || rc=$?
-	# Deadline (timeout exits 124) or a cut stream: decide by a last state read.
+	# Deadline (loop exhausted, or read timed out: rc > 128) or a cut stream (EOF): decide by a last state read.
 	state=$(cmd_worker_state "$name") || return 1
 	[ "$state" = working ] || { printf '%s\n' "$state"; return 0; }
-	if [ "$rc" -eq 124 ]; then echo timeout; return 0; fi
+	if [ "$rc" -eq 0 ] || [ "$rc" -gt 128 ]; then echo timeout; return 0; fi
 	echo "error: rex events for $name ended early (server restarted?)" >&2
 	return 1
 }
