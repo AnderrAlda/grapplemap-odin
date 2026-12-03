@@ -392,6 +392,7 @@ cmd_worker_wait() {
 	mkfifo "$fifo" || return 1
 	rex events -s "$name" --json >"$fifo" 2>/dev/null &
 	pid=$!
+	disown "$pid" 2>/dev/null || true # no "Terminated" job notice when it is killed (bash 3.2)
 	trap "kill $pid 2>/dev/null || true; rm -f '$fifo'" EXIT
 	exec 3<"$fifo"
 	state=$(cmd_worker_state "$name") || { kill "$pid" 2>/dev/null || true; return 1; }
@@ -418,7 +419,8 @@ cmd_worker_wait() {
 	# Deadline (loop exhausted, or read timed out: rc > 128) or a cut stream (EOF): decide by a last state read.
 	state=$(cmd_worker_state "$name") || return 1
 	[ "$state" = working ] || { printf '%s\n' "$state"; return 0; }
-	if [ "$rc" -eq 0 ] || [ "$rc" -gt 128 ]; then echo timeout; return 0; fi
+	# bash 3.2 returns 1 (not > 128) when `read -t` times out, so the clock decides: before the deadline it is EOF.
+	if [ "$rc" -eq 0 ] || [ "$rc" -gt 128 ] || [ "$SECONDS" -ge "$end" ]; then echo timeout; return 0; fi
 	echo "error: rex events for $name ended early (server restarted?)" >&2
 	return 1
 }
