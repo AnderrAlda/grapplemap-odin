@@ -110,15 +110,14 @@ run :: proc() -> int {
 		BENCH_WARMUP,
 	)
 
-	comparable := rl.GetRenderWidth() == WIDTH && rl.GetRenderHeight() == HEIGHT
-	if !comparable {
+	if rl.GetRenderWidth() != WIDTH || rl.GetRenderHeight() != HEIGHT {
 		fmt.printfln(
-			"warning: the window is not %dx%d: numbers are not comparable with the target",
+			"warning: the window is not %dx%d: the verdict is only a bound",
 			WIDTH,
 			HEIGHT,
 		)
 	}
-	verdict_ok := true
+	modern_p95: f64
 	for path in Path {
 		times: [BENCH_FRAMES]f64
 		if code := bench_path(path, &g, start, &scene, &modern, times[:]); code != EXIT_OK {
@@ -132,20 +131,23 @@ run :: proc() -> int {
 			s.p95,
 			s.max,
 		)
-		if path == .Modern && s.p95 > TARGET_P95_MS {
-			verdict_ok = false
+		if path == .Modern {
+			modern_p95 = s.p95
 		}
 	}
-	if !comparable {
-		fmt.printfln("verdict: not comparable (window size differs from %dx%d)", WIDTH, HEIGHT)
-	} else if verdict_ok {
-		fmt.printfln("verdict: modern p95 <= %.1f ms: target met", TARGET_P95_MS)
-	} else {
-		fmt.printfln(
-			"verdict: modern p95 > %.1f ms: target MISSED (escalate with these numbers)",
+	fmt.printfln(
+		"verdict: modern p95 %.2f ms vs %.1f ms: %s",
+		modern_p95,
+		TARGET_P95_MS,
+		verdict(
+			modern_p95,
 			TARGET_P95_MS,
-		)
-	}
+			int(rl.GetRenderWidth()),
+			int(rl.GetRenderHeight()),
+			WIDTH,
+			HEIGHT,
+		),
+	)
 	return EXIT_OK
 }
 

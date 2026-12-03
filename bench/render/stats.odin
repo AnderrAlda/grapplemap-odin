@@ -36,3 +36,19 @@ summarize :: proc(samples: []f64, allocator := context.allocator) -> Summary {
 		max = sorted[len(sorted) - 1],
 	}
 }
+
+// verdict compares the modern path's p95 with `target_ms` for a window of w×h against the target size tw×th. The
+// cost is mostly fill rate, so a window smaller than the target (macOS clips a hidden window to the screen) can only
+// give a lower bound: a miss there is still a miss at the target size, a hit proves nothing.
+verdict :: proc(p95, target_ms: f64, w, h, tw, th: int) -> string {
+	switch {
+	case w == tw && h == th:
+		return "target met" if p95 <= target_ms else "target MISSED (escalate with these numbers)"
+	case w <= tw && h <= th:
+		if p95 > target_ms {
+			return "miss (lower bound: window smaller than target)"
+		}
+		return "not comparable (window smaller than target: a hit here proves nothing)"
+	}
+	return "not comparable (window size differs from target)"
+}
