@@ -21,10 +21,72 @@ Sdf_Group :: enum u8 {
 	Other, // every other cone, and the foot slabs
 }
 
+// Sdf_Limb is a primitive's cull group (#264): a part of the body whose primitives share one bounding sphere, so the
+// shader skips the whole limb when that sphere is far enough (`sdf_eval_culled`, `ao_visibility_culled`). Independent
+// of Sdf_Group (the blend class): an arm holds Attached and Other cones. Six parts, because they are the body's
+// natural clusters: each one is compact (a sphere fits it without much empty space), the limbs move independently of
+// the torso, and in a grappling pose most of a ray's samples are near one or two of them. Finer cuts (forearm apart
+// from upper arm) add a sphere test per evaluation for little: a limb of 5-6 primitives is already one cheap check.
+// `sdf_scene_build` stores each limb's primitives contiguously, in this order (`Sdf_Scene.limbs`).
+Sdf_Limb :: enum u8 {
+	Torso, // the pelvis and the two torso slabs
+	Head, // Neck–Head (both halves)
+	Left_Arm, // shoulder to fingers
+	Right_Arm,
+	Left_Leg, // hip half of the thigh to the toe, foot slab included
+	Right_Leg,
+}
+
+// SDF_LIMB_OF is each joint's limb. A primitive belongs to the limb of its first joint that is not Torso (a cone from
+// the shoulder to the elbow is the arm's; Neck–Head is the head's), or to Torso if all its joints are.
+@(rodata)
+SDF_LIMB_OF := [core.Joint]Sdf_Limb {
+	.LeftToe       = .Left_Leg,
+	.RightToe      = .Right_Leg,
+	.LeftHeel      = .Left_Leg,
+	.RightHeel     = .Right_Leg,
+	.LeftAnkle     = .Left_Leg,
+	.RightAnkle    = .Right_Leg,
+	.LeftKnee      = .Left_Leg,
+	.RightKnee     = .Right_Leg,
+	.LeftHip       = .Torso,
+	.RightHip      = .Torso,
+	.LeftShoulder  = .Torso,
+	.RightShoulder = .Torso,
+	.LeftElbow     = .Left_Arm,
+	.RightElbow    = .Right_Arm,
+	.LeftWrist     = .Left_Arm,
+	.RightWrist    = .Right_Arm,
+	.LeftHand      = .Left_Arm,
+	.RightHand     = .Right_Arm,
+	.LeftFingers   = .Left_Arm,
+	.RightFingers  = .Right_Arm,
+	.Core          = .Torso,
+	.Neck          = .Torso,
+	.Head          = .Head,
+}
+
+// Sdf_Range is a limb's slots, `[first, end)`, the same for both players.
+Sdf_Range :: struct {
+	first, end: int,
+}
+
+// Sdf_Sphere bounds a limb: every point of its primitives is within `r` of `centre`. An empty limb has `r = −SDF_FAR`.
+Sdf_Sphere :: struct {
+	centre: core.V3,
+	r:      f64,
+}
+
+// SDF_LIMB_SLACK (m) grows each limb sphere so that rounding never puts a primitive outside it: the shader works in f32
+// (an ulp is ≈ 2.4e-7 at 2-4 m, a few of them per `length`), so 10 µm is far above that error and still invisible as a
+// cost (it only makes the cull a little less eager; never changes the result).
+SDF_LIMB_SLACK :: 1e-5
+
 // Sdf_Prim is one primitive; unused points and radii are zero.
 Sdf_Prim :: struct {
 	kind:  Sdf_Kind,
 	group: Sdf_Group,
+	limb:  Sdf_Limb,
 	p:     [3]core.V3,
 	r:     [3]f64,
 	color: core.V3,
@@ -34,10 +96,14 @@ Sdf_Prim :: struct {
 SDF_PRIMS_PER_PLAYER :: 27
 
 // Sdf_Scene holds both players' primitives. `count` is always `SDF_PRIMS_PER_PLAYER` after `sdf_scene_build` (a
-// degenerate cone becomes a sphere, it is never dropped); readers still honour it.
+// degenerate cone becomes a sphere, it is never dropped); readers still honour it. Each limb's primitives are the
+// slots `limbs[l]` (contiguous, in Sdf_Limb order, covering `[0, SDF_PRIMS_PER_PLAYER)`); `bounds[p][l]` encloses
+// player `p`'s limb `l` (`sdf_limb_sphere`).
 Sdf_Scene :: struct {
-	prims: [core.PLAYER_COUNT][SDF_PRIMS_PER_PLAYER]Sdf_Prim,
-	count: [core.PLAYER_COUNT]int,
+	prims:  [core.PLAYER_COUNT][SDF_PRIMS_PER_PLAYER]Sdf_Prim,
+	count:  [core.PLAYER_COUNT]int,
+	limbs:  [Sdf_Limb]Sdf_Range,
+	bounds: [core.PLAYER_COUNT][Sdf_Limb]Sdf_Sphere,
 }
 
 // Aabb is an axis-aligned box, world space.
@@ -64,7 +130,18 @@ TORSO_SLABS :: 3
 SDF_TEXELS_PER_PRIM :: 4
 SDF_FLOATS_PER_TEXEL :: 4
 SDF_FLOATS_PER_PRIM :: SDF_TEXELS_PER_PRIM * SDF_FLOATS_PER_TEXEL
-SDF_PACK_FLOATS :: core.PLAYER_COUNT * SDF_PRIMS_PER_PLAYER * SDF_FLOATS_PER_PRIM
+
+// After the primitives, `sdf_pack` writes one row of SDF_TEXELS_PER_PRIM texels per limb and player (#264): row
+// SDF_LIMB_ROW0 + p·SDF_LIMBS + l. SDF_ROWS is the total, SDF_PACK_FLOATS the floats written.
+SDF_LIMBS :: len(Sdf_Limb)
+SDF_LIMB_ROW0 :: core.PLAYER_COUNT * SDF_PRIMS_PER_PLAYER
+SDF_ROWS :: SDF_LIMB_ROW0 + core.PLAYER_COUNT * SDF_LIMBS
+SDF_PACK_FLOATS :: SDF_ROWS * SDF_FLOATS_PER_PRIM
+
+// A limb row: texel SDF_LIMB_TEXEL_SPHERE = (centre, r), texel SDF_LIMB_TEXEL_RANGE = (first, end, 0, 0), the
+// player's slots `[first, end)` as exact small integers; the other texels are 0.
+SDF_LIMB_TEXEL_SPHERE :: 0
+SDF_LIMB_TEXEL_RANGE :: 1
 
 // SDF_TEXEL_POINTS texels hold `(p[i], r[i])`, one per point; the next one, SDF_TEXEL_COLOR_TAG, holds `(color, tag)`.
 SDF_TEXEL_POINTS :: 3
@@ -116,18 +193,27 @@ sdf_scene_build :: proc(pos: core.Position, theme: Theme, out: ^Sdf_Scene) {
 		for j in tri {is_torso_corner[j] = true}
 	}
 	group_of :: proc(at_torso: bool) -> Sdf_Group {return at_torso ? .Attached : .Other}
+	limb_of :: proc(joints: []core.Joint) -> Sdf_Limb {
+		for j in joints {
+			if SDF_LIMB_OF[j] != .Torso {return SDF_LIMB_OF[j]}
+		}
+		return .Torso
+	}
 
 	for p in 0 ..< core.PLAYER_COUNT {
 		pl := pos[p]
 		color := theme.players[p]
+		built: [SDF_PRIMS_PER_PLAYER]Sdf_Prim // in SEGMENTS order; sorted into `out` by limb below
 		n := 0
 		for seg in core.SEGMENTS {
 			if !seg.visible {continue}
-			ja, jb := seg.ends[0], seg.ends[1]
+			ends := seg.ends
+			ja, jb := ends[0], ends[1]
 			ra, rb := core.JOINT_DEFS[ja].radius, core.JOINT_DEFS[jb].radius
 			if mid_radius, has_mid := seg.mid_radius.?; has_mid {
 				mid := (pl[ja] + pl[jb]) / 2
-				out.prims[p][n] = sdf_cone(
+				limb := limb_of(ends[:])
+				built[n] = sdf_cone(
 					pl[ja],
 					mid,
 					ra,
@@ -135,7 +221,7 @@ sdf_scene_build :: proc(pos: core.Position, theme: Theme, out: ^Sdf_Scene) {
 					group_of(is_torso_corner[ja]),
 					color,
 				)
-				out.prims[p][n + 1] = sdf_cone(
+				built[n + 1] = sdf_cone(
 					mid,
 					pl[jb],
 					mid_radius,
@@ -143,17 +229,21 @@ sdf_scene_build :: proc(pos: core.Position, theme: Theme, out: ^Sdf_Scene) {
 					group_of(is_torso_corner[jb]),
 					color,
 				)
+				built[n].limb, built[n + 1].limb = limb, limb
 				n += 2
 			} else {
 				at_torso := is_torso_corner[ja] || is_torso_corner[jb]
-				out.prims[p][n] = sdf_cone(pl[ja], pl[jb], ra, rb, group_of(at_torso), color)
+				built[n] = sdf_cone(pl[ja], pl[jb], ra, rb, group_of(at_torso), color)
+				built[n].limb = limb_of(ends[:])
 				n += 1
 			}
 		}
 		for tri, i in FAT_TRIANGLES {
-			out.prims[p][n] = {
+			corners := tri
+			built[n] = {
 				kind  = .Slab,
 				group = i < TORSO_SLABS ? .Torso : .Other,
+				limb  = limb_of(corners[:]),
 				p     = {pl[tri[0]], pl[tri[1]], pl[tri[2]]},
 				r     = {
 					core.JOINT_DEFS[tri[0]].radius,
@@ -165,8 +255,63 @@ sdf_scene_build :: proc(pos: core.Position, theme: Theme, out: ^Sdf_Scene) {
 			n += 1
 		}
 		assert(n == SDF_PRIMS_PER_PLAYER) // fixed by SEGMENTS and FAT_TRIANGLES
+		// Stable counting sort by limb: each limb's slots become contiguous. The order does not change the exact
+		// result (the distance is a min per group, and every primitive of a player has the same colour); an f32 GPU
+		// result may differ by rounding, since a driver can compile each unrolled slot differently.
+		next := 0
+		for limb in Sdf_Limb {
+			first := next
+			for prim in built {
+				if prim.limb != limb {continue}
+				out.prims[p][next] = prim
+				next += 1
+			}
+			out.limbs[limb] = {first, next}
+			out.bounds[p][limb] = sdf_limb_sphere(out.prims[p][first:next])
+		}
 		out.count[p] = n
 	}
+}
+
+// sdf_limb_sphere bounds `prims`: centred on the middle of the box of their end spheres (cone and sphere: ends ± r;
+// slab: corners ± r), radius the farthest end sphere's far side plus SDF_LIMB_SLACK. It contains every primitive: a
+// round cone is the convex hull of its end spheres and a slab's `|p − q| ≤ r(q)` (barycentric `r`) lies in the hull
+// of its corner spheres, both inside the (convex) sphere that holds those end spheres. No primitives: radius −SDF_FAR.
+@(private)
+sdf_limb_sphere :: proc(prims: []Sdf_Prim) -> Sdf_Sphere {
+	if len(prims) == 0 {return {r = -SDF_FAR}}
+	lo := core.V3{SDF_FAR, SDF_FAR, SDF_FAR}
+	hi := -lo
+	for prim in prims {
+		for i in 0 ..< sdf_prim_ends(prim) {
+			for axis in 0 ..< 3 {
+				lo[axis] = min(lo[axis], prim.p[i][axis] - prim.r[i])
+				hi[axis] = max(hi[axis], prim.p[i][axis] + prim.r[i])
+			}
+		}
+	}
+	c := (lo + hi) / 2
+	r := 0.0
+	for prim in prims {
+		for i in 0 ..< sdf_prim_ends(prim) {
+			r = max(r, sdf_length(prim.p[i] - c) + prim.r[i])
+		}
+	}
+	return {c, r + SDF_LIMB_SLACK}
+}
+
+// sdf_prim_ends is how many of `prim.p` are used: 1 for a sphere, 2 for a round cone, 3 for a slab.
+@(private)
+sdf_prim_ends :: proc(prim: Sdf_Prim) -> int {
+	switch prim.kind {
+	case .Sphere:
+		return 1
+	case .Round_Cone:
+		return 2
+	case .Slab:
+		return 3
+	}
+	return 0
 }
 
 // sd_round_cone is the exact distance to the round cone between the spheres `(a, r1)` and `(b, r2)`, ported from
@@ -296,6 +441,62 @@ sdf_eval :: proc(scene: Sdf_Scene, player: int, p: core.V3) -> f64 {
 	return min(smin_poly(groups[.Torso], groups[.Attached], SMOOTH_K), groups[.Other])
 }
 
+// sdf_limb_gap is a lower bound of every distance in player `player`'s limb `limb` at `p`: the distance to the limb's
+// sphere (`|p − centre| − r`). It holds inside the sphere too: each primitive is inside it, and an exact distance (or
+// the slab's `|p − q| − r(q)`, with `|p − q| ≥ |p − centre| − |q − centre|`) never goes below its container's.
+@(private)
+sdf_limb_gap :: proc(scene: Sdf_Scene, player: int, limb: Sdf_Limb, p: core.V3) -> f64 {
+	b := scene.bounds[player][limb]
+	return sdf_length(p - b.centre) - b.r
+}
+
+// sdf_eval_culled is `sdf_eval` with the limb cull of #264, the CPU mirror of the shader's `sceneDist`: it evaluates
+// the limb with the smallest gap first, then each other limb unless its gap is ≥ the nearest distance so far plus
+// SMOOTH_K. The result equals `sdf_eval` (tests): a skipped primitive has `d ≥ m + SMOOTH_K`, `m` the final minimum
+// over the evaluated ones (the running one only goes down), and such a `d` changes nothing:
+//   - its group's minimum it lowers only if `m` is in another group; in Other, `min(S, O)` is already ≤ m < d;
+//   - in Torso (Attached is symmetric) with `m` = Attached: `|d − A| ≥ SMOOTH_K`, so `smin(d, A) = A = smin(T, A)`;
+//   - with `m` = Other: `smin` of two values ≥ m, one of them ≥ m + SMOOTH_K, is ≥ m (`x − x²/4k ≥ 0` for the
+//     smaller's excess `x ≤ k`), before and after, so `min(S, O) = O` both times;
+//   - it is never the nearest (the colour): `d > m`.
+// `colour` is the nearest primitive's, as in the shader.
+sdf_eval_culled :: proc(scene: Sdf_Scene, player: int, p: core.V3) -> (d: f64, colour: core.V3) {
+	groups := [Sdf_Group]f64 {
+		.Torso    = SDF_FAR,
+		.Attached = SDF_FAR,
+		.Other    = SDF_FAR,
+	}
+	gaps: [Sdf_Limb]f64
+	first := Sdf_Limb(0)
+	for limb in Sdf_Limb {
+		gaps[limb] = sdf_limb_gap(scene, player, limb, p)
+		if gaps[limb] < gaps[first] {first = limb}
+	}
+	nearest := SDF_FAR
+	for k in 0 ..< SDF_LIMBS {
+		limb := sdf_limb_visit(first, k)
+		if gaps[limb] >= nearest + SMOOTH_K {continue}
+		r := scene.limbs[limb]
+		for i in r.first ..< min(r.end, scene.count[player]) {
+			prim := scene.prims[player][i]
+			di := sdf_prim_dist(prim, p)
+			groups[prim.group] = min(groups[prim.group], di)
+			if di < nearest {
+				nearest = di
+				colour = prim.color
+			}
+		}
+	}
+	return min(smin_poly(groups[.Torso], groups[.Attached], SMOOTH_K), groups[.Other]), colour
+}
+
+// sdf_limb_visit is the `k`-th limb the cull visits: `first`, then the others in Sdf_Limb order (the shader's loop).
+@(private)
+sdf_limb_visit :: proc(first: Sdf_Limb, k: int) -> Sdf_Limb {
+	if k == 0 {return first}
+	return Sdf_Limb(k <= int(first) ? k - 1 : k)
+}
+
 // sdf_player_bounds is the box of every primitive of `player` (cone and sphere: ends ± r; slab: corners ± r, which
 // contains `|p − q| ≤ r(q)` since `r(q)` is barycentric), grown by SMOOTH_K (≥ the SMOOTH_K/4 bulge). The proxy
 // box that #235 rasterises.
@@ -306,16 +507,7 @@ sdf_player_bounds :: proc(scene: Sdf_Scene, player: int) -> Aabb {
 	}
 	for n in 0 ..< scene.count[player] {
 		prim := scene.prims[player][n]
-		ends := 1
-		switch prim.kind {
-		case .Sphere:
-			ends = 1
-		case .Round_Cone:
-			ends = 2
-		case .Slab:
-			ends = 3
-		}
-		for i in 0 ..< ends {
+		for i in 0 ..< sdf_prim_ends(prim) {
 			for axis in 0 ..< 3 {
 				box.min[axis] = min(box.min[axis], prim.p[i][axis] - prim.r[i])
 				box.max[axis] = max(box.max[axis], prim.p[i][axis] + prim.r[i])
@@ -341,6 +533,10 @@ sdf_player_bounds :: proc(scene: Sdf_Scene, player: int) -> Aabb {
 // Other, colour 0, so it is never the nearest primitive. Only the distance may read it as is: anything else built
 // from the texture (analytic AO, shadow frustum, bounds) must skip slots with `r0 < 0`. `sdf_scene_build` always
 // fills all 27 slots, so today there is no padding; the rule keeps the shader correct if that changes.
+// Then the limb rows (#264), player 0's limbs in Sdf_Limb order and then player 1's: row SDF_LIMB_ROW0 + p·SDF_LIMBS + l
+//   texel SDF_LIMB_TEXEL_SPHERE: (centre.xyz, r) of `bounds[p][l]`
+//   texel SDF_LIMB_TEXEL_RANGE:  (first, end, 0, 0) = `limbs[l]` cut to `count[p]` (padding is never visited)
+//   other texels: 0.
 sdf_pack :: proc(scene: Sdf_Scene, out: []f32) -> int {
 	if len(out) < SDF_PACK_FLOATS {return 0}
 	pad := Sdf_Prim {
@@ -363,6 +559,21 @@ sdf_pack :: proc(scene: Sdf_Scene, out: []f32) -> int {
 			tail[1] = f32(prim.color.g)
 			tail[2] = f32(prim.color.b)
 			tail[3] = f32(prim.kind) + SDF_TAG_KINDS * f32(prim.group)
+		}
+	}
+	for p in 0 ..< core.PLAYER_COUNT {
+		for limb in Sdf_Limb {
+			row := SDF_LIMB_ROW0 + p * SDF_LIMBS + int(limb)
+			o := out[row * SDF_FLOATS_PER_PRIM:][:SDF_FLOATS_PER_PRIM]
+			for &f in o {f = 0}
+			b := scene.bounds[p][limb]
+			sphere := o[SDF_FLOATS_PER_TEXEL * SDF_LIMB_TEXEL_SPHERE:]
+			sphere[0], sphere[1], sphere[2], sphere[3] =
+				f32(b.centre.x), f32(b.centre.y), f32(b.centre.z), f32(b.r)
+			r := scene.limbs[limb]
+			end := min(r.end, scene.count[p])
+			slots := o[SDF_FLOATS_PER_TEXEL * SDF_LIMB_TEXEL_RANGE:]
+			slots[0], slots[1] = f32(min(r.first, end)), f32(end)
 		}
 	}
 	return SDF_PACK_FLOATS

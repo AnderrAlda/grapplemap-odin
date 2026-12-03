@@ -93,32 +93,54 @@ float sminPoly(float a, float b, float k) {
     return min(a, b) - h * h * k * 0.25;
 }
 
+// Player `player`'s limb `limb` row (sdf_pack): texel SDF_LIMB_TEXEL_SPHERE = (centre, r), SDF_LIMB_TEXEL_RANGE =
+// (first slot, end slot).
+vec4 limbTexel(int limb, int k) {
+    return sdfTexel(SDF_LIMB_ROW0 + player * SDF_LIMBS + limb, k);
+}
+
 // The player's distance at p (sdf_eval): min(smin(Torso, Attached), Other). `color` = the nearest primitive's.
+// The limb cull of #264 (sdf_eval_culled, its CPU mirror, argues it exact): the limb whose sphere is nearest goes first,
+// then each other limb unless its sphere's gap is ≥ the nearest distance so far + SMOOTH_K. A primitive that far
+// changes neither a group's min, nor the smin between Torso and Attached, nor the nearest colour.
 float sceneDist(vec3 p, out vec3 color) {
     float groups[SDF_GROUP_COUNT];
     for (int g = 0; g < SDF_GROUP_COUNT; g++) groups[g] = SDF_FAR;
+    float gaps[SDF_LIMBS];
+    int first = 0;
+    for (int l = 0; l < SDF_LIMBS; l++) {
+        vec4 sphere = limbTexel(l, SDF_LIMB_TEXEL_SPHERE);
+        gaps[l] = length(p - sphere.xyz) - sphere.w;
+        if (gaps[l] < gaps[first]) first = l;
+    }
     float nearest = SDF_FAR;
     color = vec3(0.0);
-    for (int i = 0; i < SDF_PRIMS_PER_PLAYER; i++) {
-        vec4 t0 = primTexel(i, 0);
-        vec4 t1 = primTexel(i, 1);
-        vec4 t2 = primTexel(i, 2);
-        vec4 ct = primTexel(i, SDF_TEXEL_COLOR_TAG);
-        int tag = int(ct.w);
-        int kind = tag % SDF_TAG_KINDS;
-        int group = tag / SDF_TAG_KINDS;
-        float d;
-        if (kind == SDF_KIND_ROUND_CONE) {
-            d = sdRoundCone(p, t0.xyz, t1.xyz, t0.w, t1.w);
-        } else if (kind == SDF_KIND_SLAB) {
-            d = sdSlab(p, t0.xyz, t1.xyz, t2.xyz, vec3(t0.w, t1.w, t2.w));
-        } else {
-            d = length(p - t0.xyz) - t0.w; // sphere; a padding slot (r0 = −SDF_FAR) is never the nearest
-        }
-        groups[group] = min(groups[group], d);
-        if (d < nearest) {
-            nearest = d;
-            color = ct.rgb;
+    for (int k = 0; k < SDF_LIMBS; k++) {
+        int limb = k == 0 ? first : (k <= first ? k - 1 : k); // sdf_limb_visit
+        if (gaps[limb] >= nearest + SMOOTH_K) continue;
+        vec4 range = limbTexel(limb, SDF_LIMB_TEXEL_RANGE);
+        int end = int(range.y);
+        for (int i = int(range.x); i < end; i++) {
+            vec4 t0 = primTexel(i, 0);
+            vec4 t1 = primTexel(i, 1);
+            vec4 ct = primTexel(i, SDF_TEXEL_COLOR_TAG);
+            int tag = int(ct.w);
+            int kind = tag % SDF_TAG_KINDS;
+            int group = tag / SDF_TAG_KINDS;
+            float d;
+            if (kind == SDF_KIND_ROUND_CONE) {
+                d = sdRoundCone(p, t0.xyz, t1.xyz, t0.w, t1.w);
+            } else if (kind == SDF_KIND_SLAB) {
+                vec4 t2 = primTexel(i, 2);
+                d = sdSlab(p, t0.xyz, t1.xyz, t2.xyz, vec3(t0.w, t1.w, t2.w));
+            } else {
+                d = length(p - t0.xyz) - t0.w; // sphere; a padding slot (r0 = −SDF_FAR) is never the nearest
+            }
+            groups[group] = min(groups[group], d);
+            if (d < nearest) {
+                nearest = d;
+                color = ct.rgb;
+            }
         }
     }
     return min(sminPoly(groups[SDF_GROUP_TORSO], groups[SDF_GROUP_ATTACHED], SMOOTH_K), groups[SDF_GROUP_OTHER]);

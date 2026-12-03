@@ -82,6 +82,26 @@ ao_visibility :: proc(scene: Sdf_Scene, p, n: core.V3) -> f64 {
 	return v
 }
 
+// ao_visibility_culled is `ao_visibility` with the limb cull of #264, the CPU mirror of the shader's `aoVisibility`: a
+// limb whose sphere's gap (`sdf_limb_gap`) is ≥ AO_MAX_DIST is skipped. Every occluding sphere of its primitives lies
+// inside the limb sphere (`ao_cone_sphere` is in the cone, a slab's corner spheres are its end spheres), so its own gap
+// is at least as large, its fade `1 − smoothstep(0, AO_MAX_DIST, gap)` is exactly 0 and its factor `1 − 0` leaves the
+// product as it is: the result equals `ao_visibility` (tests).
+@(private)
+ao_visibility_culled :: proc(scene: Sdf_Scene, p, n: core.V3) -> f64 {
+	v := 1.0
+	for pl in 0 ..< core.PLAYER_COUNT {
+		for limb in Sdf_Limb {
+			if sdf_limb_gap(scene, pl, limb, p) >= AO_MAX_DIST {continue}
+			r := scene.limbs[limb]
+			for i in r.first ..< min(r.end, scene.count[pl]) {
+				v *= ao_prim_visibility(scene.prims[pl][i], p, n)
+			}
+		}
+	}
+	return v
+}
+
 // ao_bounds is the union of `boxes` (sdf_player_bounds, which contain every occluding sphere) grown by AO_MAX_DIST:
 // outside it no sphere is within AO_MAX_DIST, so the visibility is exactly 1 and the shader skips the loop.
 @(private)

@@ -122,6 +122,10 @@ test_modern_glsl_defines_match_constants :: proc(t: ^testing.T) {
 		{"SDF_TAG_KINDS", SDF_TAG_KINDS},
 		{"SDF_KIND_SLAB", f64(Sdf_Kind.Slab)},
 		{"SDF_GROUP_OTHER", f64(Sdf_Group.Other)},
+		{"SDF_LIMBS", SDF_LIMBS},
+		{"SDF_LIMB_ROW0", SDF_LIMB_ROW0},
+		{"SDF_LIMB_TEXEL_SPHERE", SDF_LIMB_TEXEL_SPHERE},
+		{"SDF_LIMB_TEXEL_RANGE", SDF_LIMB_TEXEL_RANGE},
 		{"SMOOTH_K", SMOOTH_K},
 		{"SLAB_STEP_SCALE", SLAB_STEP_SCALE},
 		{"SDF_FAR", SDF_FAR},
@@ -442,10 +446,11 @@ test_mat_covers_reference_grid :: proc(t: ^testing.T) {
 
 @(test)
 test_modern_data_texture_layout :: proc(t: ^testing.T) {
-	// One row per primitive slot, one texel per packed RGBA: texel (x, y) is float 4·(y·width + x) of `sdf_pack`,
-	// which puts slot i of player p at texel (p·SDF_PRIMS_PER_PLAYER + i)·SDF_TEXELS_PER_PRIM.
+	// One row per primitive slot, then one per limb and player (#264), one texel per packed RGBA: texel (x, y) is
+	// float 4·(y·width + x) of `sdf_pack`, which puts slot i of player p at texel (p·SDF_PRIMS_PER_PLAYER + i)·
+	// SDF_TEXELS_PER_PRIM and limb l of player p at row SDF_LIMB_ROW0 + p·SDF_LIMBS + l.
 	testing.expect_value(t, MODERN_DATA_WIDTH, SDF_TEXELS_PER_PRIM)
-	testing.expect_value(t, MODERN_DATA_HEIGHT, 2 * SDF_PRIMS_PER_PLAYER)
+	testing.expect_value(t, MODERN_DATA_HEIGHT, 2 * SDF_PRIMS_PER_PLAYER + 2 * SDF_LIMBS)
 	testing.expect_value(
 		t,
 		MODERN_DATA_WIDTH * MODERN_DATA_HEIGHT * SDF_FLOATS_PER_TEXEL,
