@@ -7,7 +7,7 @@ COLLECTION="-collection:app=src"
 VET="-vet -strict-style -warnings-as-errors"
 OUT="build"
 BIN="$OUT/grapplemap"
-TEST_PKGS=(src src/core src/render src/ui src/editor tests/fidelity tools/golden/measure)
+TEST_PKGS=(src src/core src/render src/ui src/editor tests/fidelity tools/golden/measure bench/render)
 # Odin dirs formatted and fmt-checked besides src/ (bench/ only once it exists).
 FMT_DIRS=(src tests/fidelity tests/golden_runner bench tools/golden/measure)
 
@@ -78,6 +78,7 @@ cmd_check() {
 	odin check tests/golden_runner $COLLECTION $VET -no-entry-point
 	odin check tools/golden/measure $VET
 	[ -d bench ] && ls bench/*.odin >/dev/null 2>&1 && odin check bench $COLLECTION $VET
+	odin check bench/render $COLLECTION $VET
 	return 0
 }
 
@@ -226,6 +227,17 @@ cmd_bench() {
 	[ -d bench ] && ls bench/*.odin >/dev/null 2>&1 || { echo "no benchmarks yet."; return 0; }
 	mkdir -p "$OUT"
 	odin run bench $COLLECTION $VET -o:speed -out:"$OUT/bench"
+}
+
+# bench-render: 1920x1080 MSAA 4x render bench of t337 on both paths (bench/render). Needs a display and the
+# reference/GrappleMap submodule; no automatic xvfb-run (software GL numbers are meaningless).
+cmd_bench_render() {
+	if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+		echo "bench-render needs a display (DISPLAY/WAYLAND_DISPLAY unset); run it from a desktop session." >&2
+		return 1
+	fi
+	mkdir -p "$OUT"
+	odin run bench/render $COLLECTION $VET -o:speed -out:"$OUT/bench-render"
 }
 
 # smoke: debug build without ASan (build/grapplemap-smoke: loading the real database takes ~11 s there, 2+ min with ASan; the
@@ -512,6 +524,7 @@ test) cmd_test ;;
 test-golden) cmd_test_golden "$@" ;;
 test-golden-inner) cmd_test_golden_inner "$@" ;;
 bench) cmd_bench ;;
+bench-render) cmd_bench_render ;;
 smoke) cmd_smoke ;;
 golden-measure) cmd_golden_measure "$@" ;;
 golden-measure-inner) cmd_golden_measure_inner "$@" ;;
@@ -521,7 +534,7 @@ worktree-remove) cmd_worktree_remove "$@" ;;
 space-id) cmd_space_id "$@" ;;
 oracle) cmd_oracle "$@" ;;
 *)
-	echo "usage: ./build.sh {setup|check|changelog-check [dir]|fmt|fmt-check|debug|release|run|test|test-golden [--update]|golden-measure [lines|quads] [16|raylib]|bench|ci|worktree <branch>|worktree-remove <branch>|space-id <branch>|oracle [--sample]|--full|--update-full-hashes|--test|--images}"
+	echo "usage: ./build.sh {setup|check|changelog-check [dir]|fmt|fmt-check|debug|release|run|test|test-golden [--update]|golden-measure [lines|quads] [16|raylib]|bench|bench-render|ci|worktree <branch>|worktree-remove <branch>|space-id <branch>|oracle [--sample]|--full|--update-full-hashes|--test|--images}"
 	exit 2
 	;;
 esac
