@@ -6,7 +6,7 @@ source "$ROOT/tests/lib/sandbox.sh"
 sandbox_init
 fail=0
 check() { # check <name> <condition exit code>
-	if [ "$2" -eq 0 ]; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi
+	if [ "$2" -eq 0 ]; then echo "ok   $1"; else echo "FAIL $1 (out=[${out:-}])"; fail=1; fi
 }
 
 BIN="$SANDBOX/bin"
