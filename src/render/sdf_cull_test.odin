@@ -11,7 +11,8 @@ import "core:testing"
 @(private = "file")
 CULL_DB :: #load("../../tests/fixtures/tiny_db.txt")
 
-// CULL_SEED fixes the random poses and points. CULL_JITTER (m) moves each joint of a random pose up to this much along
+// CULL_SEED fixes the random poses, points and normals: each test seeds its own generator with it (`context` changes
+// last only for the scope that makes them, so a helper cannot do it for its caller). CULL_JITTER (m) moves each joint of a random pose up to this much along
 // each axis: limbs cross, overlap and stretch far beyond a real pose. CULL_POSES random poses, CULL_POINTS random
 // points per player and pose, CULL_BOUNDARY_DIRS directions per limb sphere for the boundary points.
 @(private = "file")
@@ -52,8 +53,6 @@ cull_poses :: proc(t: ^testing.T) -> []core.Position {
 	}
 	append(&poses, standing)
 	bases := len(poses)
-	state := rand.create(CULL_SEED)
-	context.random_generator = rand.default_random_generator(&state)
 	for i in 0 ..< CULL_POSES {
 		pos := poses[i % bases]
 		for &pl in pos {
@@ -101,13 +100,17 @@ cull_rand_v3 :: proc(h: f64) -> core.V3 {
 	return {rand.float64_range(-h, h), rand.float64_range(-h, h), rand.float64_range(-h, h)}
 }
 
+// CULL_MIN_LENGTH2: a sample this close to the centre is rejected, so normalising it is well conditioned.
+@(private = "file")
+CULL_MIN_LENGTH2 :: 1e-6
+
 // cull_rand_dir is a random unit vector (rejection sampling in the unit ball).
 @(private = "file")
 cull_rand_dir :: proc() -> core.V3 {
 	for {
 		v := cull_rand_v3(1)
 		l2 := v.x * v.x + v.y * v.y + v.z * v.z
-		if l2 > 1e-6 && l2 <= 1 {return v / math.sqrt(l2)}
+		if l2 > CULL_MIN_LENGTH2 && l2 <= 1 {return v / math.sqrt(l2)}
 	}
 }
 
@@ -162,6 +165,8 @@ cull_points :: proc(scene: Sdf_Scene, p: int) -> []core.V3 {
 test_sdf_limbs_layout :: proc(t: ^testing.T) {
 	// Each limb is a contiguous run of slots, in Sdf_Limb order, covering every slot; its primitives carry its tag.
 	defer free_all(context.temp_allocator)
+	state := rand.create(CULL_SEED)
+	context.random_generator = rand.default_random_generator(&state)
 	want := [Sdf_Limb]int {
 		.Torso     = 3, // pelvis and the two torso slabs
 		.Head      = 2, // Neck–Head, split
@@ -194,6 +199,8 @@ test_sdf_limb_spheres_bound :: proc(t: ^testing.T) {
 	// Every end sphere of a limb's primitives is inside the limb sphere, and the gap to it is a lower bound of each
 	// of its primitives' distances at every test point (the property the cull rests on).
 	defer free_all(context.temp_allocator)
+	state := rand.create(CULL_SEED)
+	context.random_generator = rand.default_random_generator(&state)
 	for pos in cull_poses(t) {
 		scene: Sdf_Scene
 		sdf_scene_build(pos, THEMES[.Night], &scene)
@@ -240,6 +247,8 @@ test_sdf_limb_spheres_bound :: proc(t: ^testing.T) {
 test_sdf_eval_culled_exact :: proc(t: ^testing.T) {
 	// The culled distance is the full one, bit for bit, and the colour the player's.
 	defer free_all(context.temp_allocator)
+	state := rand.create(CULL_SEED)
+	context.random_generator = rand.default_random_generator(&state)
 	checked, skipped := 0, 0
 	for pos in cull_poses(t) {
 		scene: Sdf_Scene
@@ -291,6 +300,8 @@ cull_skips_some :: proc(scene: Sdf_Scene, p: int, q: core.V3) -> bool {
 test_ao_visibility_culled_exact :: proc(t: ^testing.T) {
 	// The culled AO is the full one, bit for bit, for random normals at every test point of both players.
 	defer free_all(context.temp_allocator)
+	state := rand.create(CULL_SEED)
+	context.random_generator = rand.default_random_generator(&state)
 	checked, occluded := 0, 0
 	for pos in cull_poses(t) {
 		scene: Sdf_Scene
@@ -313,6 +324,8 @@ test_ao_visibility_culled_exact :: proc(t: ^testing.T) {
 test_sdf_pack_limb_rows :: proc(t: ^testing.T) {
 	// After the primitives, one row per limb and player: (centre, r) then (first, end).
 	defer free_all(context.temp_allocator)
+	state := rand.create(CULL_SEED)
+	context.random_generator = rand.default_random_generator(&state)
 	scene: Sdf_Scene
 	sdf_scene_build(cull_poses(t)[0], THEMES[.Night], &scene)
 	buf: [SDF_PACK_FLOATS]f32

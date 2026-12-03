@@ -1,7 +1,7 @@
 // Modern renderer: one player's SDF and its proxy box from `sdf_pack`'s data texture (ADR 0008 d1-d3), shared by the
 // body pass (modern_body.fs) and the shadow pass (modern_shadow.fs). No #version line: `modern_shader_source` inserts
 // this chunk after the #define block and modern_sdf_data.glsl (`sdfTexel`), so `sceneDist` has one source of truth.
-// Its CPU mirror is `sdf_eval` (src/render/sdf.odin).
+// Its CPU mirror is `sdf_eval_culled` (src/render/sdf.odin; `sdf_eval` is the unculled reference it equals).
 
 uniform int player;
 uniform vec3 boxMin; // the player's proxy box (sdf_player_bounds, grown by proxy_aa_margin in the body pass with aa)

@@ -79,7 +79,9 @@ Sdf_Sphere :: struct {
 
 // SDF_LIMB_SLACK (m) grows each limb sphere so that rounding never puts a primitive outside it: the shader works in f32
 // (an ulp is ≈ 2.4e-7 at 2-4 m, a few of them per `length`), so 10 µm is far above that error and still invisible as a
-// cost (it only makes the cull a little less eager; never changes the result).
+// cost (it only makes the cull a little less eager; never changes the result). It does not cover an ill-conditioned
+// f32 round cone (`|b − a|` close to `|r1 − r2|`), whose distance can be off by more; real radii never get near that,
+// and such a cone would render wrongly with or without the cull.
 SDF_LIMB_SLACK :: 1e-5
 
 // Sdf_Prim is one primitive; unused points and radii are zero.
@@ -460,6 +462,7 @@ sdf_limb_gap :: proc(scene: Sdf_Scene, player: int, limb: Sdf_Limb, p: core.V3) 
 //     smaller's excess `x ≤ k`), before and after, so `min(S, O) = O` both times;
 //   - it is never the nearest (the colour): `d > m`.
 // `colour` is the nearest primitive's, as in the shader.
+@(private)
 sdf_eval_culled :: proc(scene: Sdf_Scene, player: int, p: core.V3) -> (d: f64, colour: core.V3) {
 	groups := [Sdf_Group]f64 {
 		.Torso    = SDF_FAR,
@@ -533,6 +536,8 @@ sdf_player_bounds :: proc(scene: Sdf_Scene, player: int) -> Aabb {
 // Other, colour 0, so it is never the nearest primitive. Only the distance may read it as is: anything else built
 // from the texture (analytic AO, shadow frustum, bounds) must skip slots with `r0 < 0`. `sdf_scene_build` always
 // fills all 27 slots, so today there is no padding; the rule keeps the shader correct if that changes.
+// Since the limb sort (#264), cutting `count` drops the last limb's tail, not spare slots: a change that drops
+// primitives must also shrink the limb ranges (`Sdf_Scene.limbs`), which `sdf_pack` cuts to `count`.
 // Then the limb rows (#264), player 0's limbs in Sdf_Limb order and then player 1's: row SDF_LIMB_ROW0 + p·SDF_LIMBS + l
 //   texel SDF_LIMB_TEXEL_SPHERE: (centre.xyz, r) of `bounds[p][l]`
 //   texel SDF_LIMB_TEXEL_RANGE:  (first, end, 0, 0) = `limbs[l]` cut to `count[p]` (padding is never visited)

@@ -240,8 +240,8 @@ GHOST_FRESNEL_POWER :: 2.5
 GHOST_FRESNEL_STRENGTH :: 0.45
 
 // The data texture holds `sdf_pack`'s output: one row per primitive slot (both players) then one per limb and player
-// (#264), one RGBA32F texel per packed
-// texel, so texel (x, y) is texel `y·SDF_TEXELS_PER_PRIM + x` of `sdf_pack`'s layout.
+// (#264), one RGBA32F texel per packed texel, so texel (x, y) is texel `y·SDF_TEXELS_PER_PRIM + x` of `sdf_pack`'s
+// layout.
 MODERN_DATA_WIDTH :: SDF_TEXELS_PER_PRIM
 MODERN_DATA_HEIGHT :: SDF_ROWS
 #assert(MODERN_DATA_WIDTH * MODERN_DATA_HEIGHT * SDF_FLOATS_PER_TEXEL == SDF_PACK_FLOATS)
