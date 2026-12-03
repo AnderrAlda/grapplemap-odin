@@ -1,0 +1,54 @@
+package bench_render
+
+import "core:slice"
+
+// percentile is the nearest-rank percentile of `sorted` (ascending, non-empty): the sample at rank ceil(p/100 * n),
+// so the result is always a measured value. `p` is clamped to [0, 100]; an empty slice gives 0.
+percentile :: proc(sorted: []f64, p: f64) -> f64 {
+	n := len(sorted)
+	if n == 0 {
+		return 0
+	}
+	clamped := clamp(p, 0, 100)
+	rank := int(clamped / 100 * f64(n))
+	if f64(rank) < clamped / 100 * f64(n) {
+		rank += 1 // ceil
+	}
+	return sorted[clamp(rank - 1, 0, n - 1)]
+}
+
+// Summary is the report of one path's samples (milliseconds per frame).
+Summary :: struct {
+	p50, p95, max: f64,
+}
+
+// summarize sorts a copy of `samples` (the caller's order is kept) and reads p50, p95 and the maximum.
+summarize :: proc(samples: []f64, allocator := context.allocator) -> Summary {
+	if len(samples) == 0 {
+		return {}
+	}
+	sorted := slice.clone(samples, allocator)
+	defer delete(sorted, allocator)
+	slice.sort(sorted)
+	return {
+		p50 = percentile(sorted, 50),
+		p95 = percentile(sorted, 95),
+		max = sorted[len(sorted) - 1],
+	}
+}
+
+// verdict compares the modern path's p95 with `target_ms` for a window of w×h against the target size tw×th. The
+// cost is mostly fill rate, so a window smaller than the target (macOS clips a hidden window to the screen) can only
+// give a lower bound: a miss there is still a miss at the target size, a hit proves nothing.
+verdict :: proc(p95, target_ms: f64, w, h, tw, th: int) -> string {
+	switch {
+	case w == tw && h == th:
+		return "target met" if p95 <= target_ms else "target MISSED (escalate with these numbers)"
+	case w <= tw && h <= th:
+		if p95 > target_ms {
+			return "miss (lower bound: window smaller than target)"
+		}
+		return "not comparable (window smaller than target: a hit here proves nothing)"
+	}
+	return "not comparable (window size differs from target)"
+}
