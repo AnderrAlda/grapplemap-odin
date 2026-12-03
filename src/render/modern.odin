@@ -383,24 +383,25 @@ Modern_Error :: enum {
 // texture and the per-frame CPU scene, packed buffer and proxy vertices (persistent: no allocation per frame). Needs a
 // GL context (after `rl.InitWindow`).
 Modern_Renderer :: struct {
-	bg_shader:     rl.Shader,
-	loc_bg_top:    c.int,
-	loc_bg_bottom: c.int,
-	mat_shader:    rl.Shader,
-	loc_mat:       [Mat_Uniform]c.int,
-	body_shader:   rl.Shader,
-	loc_body:      [Body_Uniform]c.int,
-	shadow_shader: rl.Shader,
-	loc_shadow:    [Shadow_Uniform]c.int,
-	shadow_fbo:    u32, // depth only: shadow_map attached, no colour buffer
-	shadow_map:    u32, // SHADOW_MAP_SIZE² DEPTH_COMPONENT24 with GL_COMPARE_REF_TO_TEXTURE
-	empty_vao:     u32, // core profile needs a bound VAO even for a draw without attributes
-	proxy_vao:     u32,
-	proxy_vbo:     u32,
-	data_texture:  u32,
-	scene:         Sdf_Scene,
-	packed:        [SDF_PACK_FLOATS]f32,
-	proxy:         [PROXY_BOXES * PROXY_BOX_VERTICES][3]f32,
+	bg_shader:       rl.Shader,
+	loc_bg_top:      c.int,
+	loc_bg_bottom:   c.int,
+	mat_shader:      rl.Shader,
+	loc_mat:         [Mat_Uniform]c.int,
+	body_shader:     rl.Shader,
+	loc_body:        [Body_Uniform]c.int,
+	shadow_shader:   rl.Shader,
+	attrib_position: c.int, // the location of `vertexPosition` in body and shadow (the proxy VAO's attribute)
+	loc_shadow:      [Shadow_Uniform]c.int,
+	shadow_fbo:      u32, // depth only: shadow_map attached, no colour buffer
+	shadow_map:      u32, // SHADOW_MAP_SIZE² DEPTH_COMPONENT24 with GL_COMPARE_REF_TO_TEXTURE
+	empty_vao:       u32, // core profile needs a bound VAO even for a draw without attributes
+	proxy_vao:       u32,
+	proxy_vbo:       u32,
+	data_texture:    u32,
+	scene:           Sdf_Scene,
+	packed:          [SDF_PACK_FLOATS]f32,
+	proxy:           [PROXY_BOXES * PROXY_BOX_VERTICES][3]f32,
 }
 
 // PROXY_BOXES: the proxy VBO holds each player's box twice, as pass 4 draws it (grown by proxy_aa_margin with aa) and
@@ -464,6 +465,164 @@ modern_load_shader :: proc(
 	return shader, .None
 }
 
+// Modern_Program names the four shader programs; the order is the link order (the shadow program checks its attribute
+// against the body's).
+Modern_Program :: enum {
+	Bg,
+	Mat,
+	Body,
+	Shadow,
+}
+
+// Shader_File is one GLSL source: its file name in `shaders/` (what hot reload re-reads) and the `#load`ed text.
+@(private)
+Shader_File :: struct {
+	name:     string,
+	embedded: string,
+}
+
+// Shader_Program_Desc: a program's vertex and fragment sources and the chunks inserted into the fragment one.
+@(private)
+Shader_Program_Desc :: struct {
+	vs, fs: Shader_File,
+	chunks: []Shader_File,
+}
+
+@(private, rodata)
+MODERN_PROGRAMS := [Modern_Program]Shader_Program_Desc {
+	.Bg = {vs = {"modern_bg.vs", MODERN_BG_VS}, fs = {"modern_bg.fs", MODERN_BG_FS}},
+	.Mat = {
+		vs = {"modern_mat.vs", MODERN_MAT_VS},
+		fs = {"modern_mat.fs", MODERN_MAT_FS},
+		chunks = {
+			{"modern_sdf_data.glsl", MODERN_SDF_DATA_GLSL},
+			{"modern_shadow_lookup.glsl", MODERN_SHADOW_LOOKUP_GLSL},
+			{"modern_ao.glsl", MODERN_AO_GLSL},
+		},
+	},
+	.Body = {
+		vs = {"modern_body.vs", MODERN_BODY_VS},
+		fs = {"modern_body.fs", MODERN_BODY_FS},
+		chunks = {
+			{"modern_sdf_data.glsl", MODERN_SDF_DATA_GLSL},
+			{"modern_sdf.glsl", MODERN_SDF_GLSL},
+			{"modern_shadow_lookup.glsl", MODERN_SHADOW_LOOKUP_GLSL},
+			{"modern_ao.glsl", MODERN_AO_GLSL},
+		},
+	},
+	// Pass 2 rasterises the same proxy VAO with modern_body.vs.
+	.Shadow = {
+		vs = {"modern_body.vs", MODERN_BODY_VS},
+		fs = {"modern_shadow.fs", MODERN_SHADOW_FS},
+		chunks = {
+			{"modern_sdf_data.glsl", MODERN_SDF_DATA_GLSL},
+			{"modern_sdf.glsl", MODERN_SDF_GLSL},
+		},
+	},
+}
+
+// MAX_PROGRAM_CHUNKS bounds a program's chunk list (the body's four).
+@(private)
+MAX_PROGRAM_CHUNKS :: 4
+
+// Shader_Sources are the GLSL texts of one program, from the embedded copies or from disk (hot reload).
+@(private)
+Shader_Sources :: struct {
+	vs, fs:      string,
+	chunks:      [MAX_PROGRAM_CHUNKS]string,
+	chunk_count: int,
+}
+
+@(private)
+modern_embedded_sources :: proc(id: Modern_Program) -> (src: Shader_Sources) {
+	d := MODERN_PROGRAMS[id]
+	src.vs, src.fs = d.vs.embedded, d.fs.embedded
+	for c, i in d.chunks {
+		src.chunks[i] = c.embedded
+	}
+	src.chunk_count = len(d.chunks)
+	return
+}
+
+// modern_link_program compiles program `id` from `src`, fetches its uniform locations and checks its interface
+// (`Shader_Interface`: a uniform or the vertex attribute is missing, or the shadow program's attribute differs from the
+// body's: raylib binds `vertexPosition` to a fixed location before linking, checked rather than assumed). On success
+// the program and its locations replace the renderer's and the old program is unloaded; on error `r` is untouched.
+// Init and hot reload share this path.
+@(private)
+modern_link_program :: proc(
+	r: ^Modern_Renderer,
+	id: Modern_Program,
+	src: Shader_Sources,
+	allocator: mem.Allocator,
+) -> Modern_Error {
+	src := src
+	shader, err := modern_load_shader(src.vs, src.fs, src.chunks[:src.chunk_count], allocator)
+	if err != .None {
+		return err
+	}
+	ok := false
+	defer if !ok {
+		rl.UnloadShader(shader)
+	}
+	old: ^rl.Shader
+	switch id {
+	case .Bg:
+		top := rl.GetShaderLocation(shader, UNIFORM_BACKGROUND_TOP)
+		bottom := rl.GetShaderLocation(shader, UNIFORM_BACKGROUND_BOTTOM)
+		if top < 0 || bottom < 0 {
+			return .Shader_Interface
+		}
+		r.loc_bg_top, r.loc_bg_bottom = top, bottom
+		old = &r.bg_shader
+	case .Mat:
+		locs: [Mat_Uniform]c.int
+		for name, u in MAT_UNIFORM_NAMES {
+			locs[u] = rl.GetShaderLocation(shader, name)
+			if locs[u] < 0 {
+				return .Shader_Interface
+			}
+		}
+		r.loc_mat = locs
+		old = &r.mat_shader
+	case .Body:
+		locs: [Body_Uniform]c.int
+		for name, u in BODY_UNIFORM_NAMES {
+			locs[u] = rl.GetShaderLocation(shader, name)
+			if locs[u] < 0 {
+				return .Shader_Interface
+			}
+		}
+		attrib := rl.GetShaderLocationAttrib(shader, ATTRIB_POSITION)
+		// Once the proxy VAO exists its attribute pointer is bound to `attrib_position`.
+		if attrib < 0 || (r.proxy_vao != 0 && attrib != r.attrib_position) {
+			return .Shader_Interface
+		}
+		r.loc_body = locs
+		r.attrib_position = attrib
+		old = &r.body_shader
+	case .Shadow:
+		locs: [Shadow_Uniform]c.int
+		for name, u in SHADOW_UNIFORM_NAMES {
+			locs[u] = rl.GetShaderLocation(shader, name)
+			if locs[u] < 0 {
+				return .Shader_Interface
+			}
+		}
+		if rl.GetShaderLocationAttrib(shader, ATTRIB_POSITION) != r.attrib_position {
+			return .Shader_Interface
+		}
+		r.loc_shadow = locs
+		old = &r.shadow_shader
+	}
+	if old.id != 0 {
+		rl.UnloadShader(old^)
+	}
+	old^ = shader
+	ok = true
+	return .None
+}
+
 // modern_init loads the GL procs this file calls, compiles the shaders (sources `#load`ed, define block built on
 // `allocator` and freed after compiling) and makes the data texture. On error everything made so far is released.
 modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Modern_Error {
@@ -514,82 +673,14 @@ modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Mode
 		}
 	}
 
-	err: Modern_Error
-	r.bg_shader, err = modern_load_shader(MODERN_BG_VS, MODERN_BG_FS, nil, allocator)
-	if err != .None {
-		return err
-	}
-	r.loc_bg_top = rl.GetShaderLocation(r.bg_shader, UNIFORM_BACKGROUND_TOP)
-	r.loc_bg_bottom = rl.GetShaderLocation(r.bg_shader, UNIFORM_BACKGROUND_BOTTOM)
-	if r.loc_bg_top < 0 || r.loc_bg_bottom < 0 {
-		modern_destroy(r)
-		return .Shader_Interface
-	}
-
-	r.mat_shader, err = modern_load_shader(
-		MODERN_MAT_VS,
-		MODERN_MAT_FS,
-		{MODERN_SDF_DATA_GLSL, MODERN_SHADOW_LOOKUP_GLSL, MODERN_AO_GLSL},
-		allocator,
-	)
-	if err != .None {
-		modern_destroy(r)
-		return err
-	}
-	for name, u in MAT_UNIFORM_NAMES {
-		r.loc_mat[u] = rl.GetShaderLocation(r.mat_shader, name)
-		if r.loc_mat[u] < 0 {
+	for id in Modern_Program {
+		src := modern_embedded_sources(id)
+		if err := modern_link_program(r, id, src, allocator); err != .None {
 			modern_destroy(r)
-			return .Shader_Interface
+			return err
 		}
 	}
-
-	r.body_shader, err = modern_load_shader(
-		MODERN_BODY_VS,
-		MODERN_BODY_FS,
-		{MODERN_SDF_DATA_GLSL, MODERN_SDF_GLSL, MODERN_SHADOW_LOOKUP_GLSL, MODERN_AO_GLSL},
-		allocator,
-	)
-	if err != .None {
-		modern_destroy(r)
-		return err
-	}
-	for name, u in BODY_UNIFORM_NAMES {
-		r.loc_body[u] = rl.GetShaderLocation(r.body_shader, name)
-		if r.loc_body[u] < 0 {
-			modern_destroy(r)
-			return .Shader_Interface
-		}
-	}
-	attrib := rl.GetShaderLocationAttrib(r.body_shader, ATTRIB_POSITION)
-	if attrib < 0 {
-		modern_destroy(r)
-		return .Shader_Interface
-	}
-
-	// Pass 2 rasterises the same proxy VAO with modern_body.vs, so its position attribute must share the location
-	// (raylib binds `vertexPosition` to a fixed location before linking; checked rather than assumed).
-	r.shadow_shader, err = modern_load_shader(
-		MODERN_BODY_VS,
-		MODERN_SHADOW_FS,
-		{MODERN_SDF_DATA_GLSL, MODERN_SDF_GLSL},
-		allocator,
-	)
-	if err != .None {
-		modern_destroy(r)
-		return err
-	}
-	for name, u in SHADOW_UNIFORM_NAMES {
-		r.loc_shadow[u] = rl.GetShaderLocation(r.shadow_shader, name)
-		if r.loc_shadow[u] < 0 {
-			modern_destroy(r)
-			return .Shader_Interface
-		}
-	}
-	if rl.GetShaderLocationAttrib(r.shadow_shader, ATTRIB_POSITION) != attrib {
-		modern_destroy(r)
-		return .Shader_Interface
-	}
+	attrib := r.attrib_position
 
 	gl.GenVertexArrays(1, &r.empty_vao)
 	gl.GenVertexArrays(1, &r.proxy_vao)
