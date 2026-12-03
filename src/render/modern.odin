@@ -399,6 +399,7 @@ Modern_Renderer :: struct {
 	proxy_vao:       u32,
 	proxy_vbo:       u32,
 	data_texture:    u32,
+	timing:          ^Pass_Timings, // nil (the default) = no GPU timer queries; set by the render bench only
 	scene:           Sdf_Scene,
 	packed:          [SDF_PACK_FLOATS]f32,
 	proxy:           [PROXY_BOXES * PROXY_BOX_VERTICES][3]f32,
@@ -788,6 +789,78 @@ shadow_map_init :: proc(r: ^Modern_Renderer) -> bool {
 	return complete && gl.GetError() == gl.NO_ERROR
 }
 
+// Modern_Pass names modern_draw_scene's passes for the optional GPU timings (Pass_Timings).
+Modern_Pass :: enum {
+	Background, // pass 1
+	Shadow, // pass 2
+	Mat, // pass 3
+	Bodies, // pass 4
+	Ghost, // pass 5 (only with a ghost)
+}
+
+// Pass_Timings holds one `GL_TIME_ELAPSED` query per pass. With `Modern_Renderer.timing` pointing at one,
+// modern_draw_scene wraps each pass it draws in its query and marks it in `ran` (cleared at the start of the call).
+// The queries are never nested (one pass at a time). Read the results with pass_timings_read after `glFinish`.
+Pass_Timings :: struct {
+	queries: [Modern_Pass]u32,
+	ran:     [Modern_Pass]bool,
+}
+
+// pass_timings_init makes the queries; false if the context has no timer queries (GL 3.3 core has them) or gave
+// no ids. Needs the GL procs modern_init loads.
+pass_timings_init :: proc(t: ^Pass_Timings) -> bool {
+	t^ = {}
+	if gl.impl_GenQueries == nil ||
+	   gl.impl_DeleteQueries == nil ||
+	   gl.impl_BeginQuery == nil ||
+	   gl.impl_EndQuery == nil ||
+	   gl.impl_GetQueryObjectui64v == nil {
+		return false
+	}
+	gl.GenQueries(len(t.queries), &t.queries[Modern_Pass(0)])
+	for q in t.queries {
+		if q == 0 {
+			pass_timings_destroy(t)
+			return false
+		}
+	}
+	return true
+}
+
+// pass_timings_destroy deletes the queries. Safe on a zero or partly made Pass_Timings.
+pass_timings_destroy :: proc(t: ^Pass_Timings) {
+	if gl.impl_DeleteQueries != nil {
+		gl.DeleteQueries(len(t.queries), &t.queries[Modern_Pass(0)])
+	}
+	t^ = {}
+}
+
+// pass_timings_read returns each pass's GPU time in nanoseconds for the last modern_draw_scene (0 for a pass that
+// did not run, see `ran`). Blocks until the results are available: call it after `glFinish`.
+pass_timings_read :: proc(t: ^Pass_Timings) -> (ns: [Modern_Pass]u64) {
+	for pass in Modern_Pass {
+		if t.ran[pass] {
+			gl.GetQueryObjectui64v(t.queries[pass], gl.QUERY_RESULT, &ns[pass])
+		}
+	}
+	return
+}
+
+@(private = "file")
+timing_begin :: proc(r: ^Modern_Renderer, pass: Modern_Pass) {
+	if r.timing != nil {
+		gl.BeginQuery(gl.TIME_ELAPSED, r.timing.queries[pass])
+		r.timing.ran[pass] = true
+	}
+}
+
+@(private = "file")
+timing_end :: proc(r: ^Modern_Renderer) {
+	if r.timing != nil {
+		gl.EndQuery(gl.TIME_ELAPSED)
+	}
+}
+
 // modern_destroy releases the GL objects and the shaders. Safe on a partly initialised renderer.
 modern_destroy :: proc(r: ^Modern_Renderer) {
 	if r.data_texture != 0 {
@@ -946,6 +1019,9 @@ modern_draw_scene :: proc(
 	ghost: Ghost,
 ) -> Modern_Error {
 	rlgl.DrawRenderBatchActive()
+	if r.timing != nil {
+		r.timing.ran = {}
+	}
 	sdf_scene_build(pos, theme, &r.scene)
 	if sdf_pack(r.scene, r.packed[:]) != SDF_PACK_FLOATS {
 		return .Data_Texture
@@ -977,6 +1053,7 @@ modern_draw_scene :: proc(
 	gl.Clear(gl.DEPTH_BUFFER_BIT)
 
 	// Pass 1: background.
+	timing_begin(r, .Background)
 	gl.Disable(gl.DEPTH_TEST)
 	gl.Disable(gl.CULL_FACE)
 	gl.Disable(gl.SAMPLE_ALPHA_TO_COVERAGE)
@@ -988,6 +1065,7 @@ modern_draw_scene :: proc(
 	gl.BindVertexArray(r.empty_vao)
 	gl.DrawArrays(gl.TRIANGLES, 0, FULLSCREEN_TRIANGLE_VERTICES)
 	rlgl.DisableShader()
+	timing_end(r)
 
 	viewport: [4]i32
 	gl.GetIntegerv(gl.VIEWPORT, &viewport[0])
@@ -1021,6 +1099,7 @@ modern_draw_scene :: proc(
 	// front face is the ray's entry), depth test and write on, into the depth-only framebuffer; then the caller's
 	// framebuffer and viewport again (a window, or BeginTextureMode's target in render_image_modern).
 	frustum := shadow_frustum(casters[:], rig.key)
+	timing_begin(r, .Shadow)
 	gl.BindFramebuffer(gl.FRAMEBUFFER, r.shadow_fbo)
 	gl.Viewport(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE)
 	gl.Clear(gl.DEPTH_BUFFER_BIT) // the depth mask is still on
@@ -1046,6 +1125,7 @@ modern_draw_scene :: proc(
 		gl.DrawArrays(gl.TRIANGLES, i32(first), PROXY_BOX_VERTICES)
 	}
 	rlgl.DisableShader()
+	timing_end(r)
 	gl_restore_target(saved)
 	// Sampled by passes 3 and 4, now that it is no longer the bound framebuffer's attachment.
 	gl.ActiveTexture(gl.TEXTURE0 + SHADOW_TEXTURE_UNIT)
@@ -1062,6 +1142,7 @@ modern_draw_scene :: proc(
 	// body below y = 0 there would be cut by a plane that looks like background (the DB's bodies stand on the floor).
 	// Back faces culled: a camera below the floor (pitch reaches −π/2) sees the players, not the mat's underside.
 	// Set here, not inherited from pass 2, so the passes stay independent if pass 2 is ever reordered or cached.
+	timing_begin(r, .Mat)
 	gl.Enable(gl.DEPTH_TEST)
 	gl.DepthFunc(gl.LESS)
 	gl.Enable(gl.CULL_FACE)
@@ -1093,8 +1174,10 @@ modern_draw_scene :: proc(
 	gl.BindVertexArray(r.empty_vao)
 	gl.DrawArrays(gl.TRIANGLES, 0, MAT_VERTICES)
 	rlgl.DisableShader()
+	timing_end(r)
 
 	// Pass 4: opaque players, each its own proxy box and SDF (the players never blend).
+	timing_begin(r, .Bodies)
 	gl.CullFace(gl.FRONT) // with raylib's glFrontFace(GL_CCW), which it never changes: proxy_box_vertices is CCW outward
 	gl_set(gl.SAMPLE_ALPHA_TO_COVERAGE, aa) // the edge alpha becomes MSAA coverage; offscreen discards near misses
 	// The edge alpha is coverage, not translucency: keep it out of the colour buffer's alpha (GL_SAMPLE_ALPHA_TO_ONE
@@ -1148,16 +1231,19 @@ modern_draw_scene :: proc(
 			draw_body(r, box, p, false)
 		}
 	}
+	timing_end(r)
 
 	// Pass 5: the ghost, last, over everything opaque. Same shader, program and uniforms as pass 4 but `ghost`; the
 	// front-face culling, depth func and colour mask (no alpha write) carry over from pass 4.
 	if has_ghost {
+		timing_begin(r, .Ghost)
 		gl.Disable(gl.SAMPLE_ALPHA_TO_COVERAGE)
 		gl.Enable(gl.BLEND)
 		gl.BlendEquation(gl.FUNC_ADD)
 		gl.BlendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
 		gl.DepthMask(false)
 		draw_body(r, boxes[ghost_slot], ghost_slot, true)
+		timing_end(r)
 	}
 	rlgl.DisableShader()
 	return .None
