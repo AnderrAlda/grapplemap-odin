@@ -86,3 +86,18 @@ Per PR: `./build.sh ci` and CI green with the new tests (red first); zero leaks;
 unchanged (PR 2); `code-reviewer` (opus for PR 2, sonnet for PR 1) without blockers; docs and changelog updated;
 Ander's M3 output in the PR body. Issue done when PR 2's numbers give p95 ≤ 16.6 ms at 1920×1080 (else escalation
 with the numbers).
+
+## PR 3 (añadido tras medir #268 en el M3: p95 20,72 ms; decidido dividir)
+Rama `refactor/264-frame-budget-relax` desde `main` (con #268 mergeado). Es el paso 6, según la propuesta de
+https://github.com/AnderrAlda/grapplemap-odin/issues/264#issuecomment-7395690477:
+- **A, exacto**: el color sale del paso que impacta (sin la evaluación extra; en los casi-fallos con AA se mantiene) y
+  las 4 muestras de la normal en una sola pasada por las primitivas (cull con el hueco en `p` − `NORMAL_EPS·√3`). Tests
+  de igualdad en CPU como los del cull (`==`, sin tolerancia).
+- **B, cambia píxeles**, detrás de un define (por defecto **apagado** en el visor y en `--image`): sphere tracing
+  sobre-relajado (ω, con retroceso) y umbral de impacto según la huella (pase 4) / el texel del mapa (pase 2).
+- `bench-render` mide en la misma ejecución dos filas del moderno: «exacto» (A) y «exacto + relajado» (A + B), con
+  desglose por pase en las dos.
+- Capturas antes/después de B (`--image p96 … --style modern` y un frame de t337), con B encendido solo para ellas.
+- Paso 8 igual: escalar a MAIN con el PR en draft y CI verde para la ejecución de Ander en el M3. Con esas cifras y las
+  capturas, Ander decide si B se enciende por defecto (entonces se borra la rama apagada en el mismo PR) o se quita.
+Ficheros extra: `bench/render/render.odin` (la fila nueva), `changelog.d/264-modern-frame-budget-3.md`.
