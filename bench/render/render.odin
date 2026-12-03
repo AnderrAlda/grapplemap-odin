@@ -1,7 +1,8 @@
 // Render benchmark (phase 4, spec deliverable 7): plays `t337` on the reference and the modern path into an offscreen
 // framebuffer of BENCH_WIDTH×BENCH_HEIGHT with BENCH_SAMPLES× MSAA (its own, so the window and screen size do not
 // matter: macOS clips a hidden window to the screen), no vsync, one `glFinish` per frame so GPU time is inside the
-// sample. Reports p50/p95/max per path, the modern path's GPU time per pass (`GL_TIME_ELAPSED` queries, #264) and
+// sample. Each frame ends resolving the samples into a single-sample framebuffer of the same size (the viewer pays
+// that resolve too, when the window is presented). Reports p50/p95/max per path, the modern path's GPU time per pass (`GL_TIME_ELAPSED` queries, #264) and
 // the GL renderer, with a verdict against TARGET_P95_MS. No optimisation lives here. Needs a display:
 // `./build.sh bench-render`. The numbers measure latency per frame (draw + finish), not throughput.
 package bench_render
@@ -180,6 +181,9 @@ run :: proc() -> int {
 					share_percent(ps.p50, s.p50),
 				)
 			}
+			if all_zero(pass_ms[.Bodies]) {
+				fmt.println("  warning: the timer queries read 0: the per-pass rows mean nothing")
+			}
 		}
 		if path == .Modern {
 			modern_p95 = s.p95
@@ -195,17 +199,21 @@ run :: proc() -> int {
 			TARGET_P95_MS,
 			int(target.width),
 			int(target.height),
+			int(target.samples),
 			BENCH_WIDTH,
 			BENCH_HEIGHT,
+			BENCH_SAMPLES,
 		),
 	)
 	return EXIT_OK
 }
 
 // Bench_Target is the offscreen framebuffer every frame is drawn into: BENCH_SAMPLES-sample colour (RGBA8) and depth
-// (24-bit) renderbuffers of BENCH_WIDTH×BENCH_HEIGHT. `width`, `height` and `samples` are read back from GL.
+// (24-bit) renderbuffers of BENCH_WIDTH×BENCH_HEIGHT, plus `resolve_fbo`, a single-sample RGBA8 one of the same
+// size the samples are resolved into. `width`, `height` and `samples` are read back from GL.
 Bench_Target :: struct {
 	fbo, color, depth:      u32,
+	resolve_fbo, resolved:  u32,
 	width, height, samples: i32,
 }
 
@@ -219,6 +227,7 @@ target_init :: proc() -> (t: Bench_Target, ok: bool) {
 		rawptr(gl.impl_RenderbufferStorageMultisample),
 		rawptr(gl.impl_GetRenderbufferParameteriv),
 		rawptr(gl.impl_FramebufferRenderbuffer),
+		rawptr(gl.impl_BlitFramebuffer),
 	}
 	for p in procs {
 		if p == nil {
@@ -246,7 +255,17 @@ target_init :: proc() -> (t: Bench_Target, ok: bool) {
 		BENCH_WIDTH,
 		BENCH_HEIGHT,
 	)
+	gl.GenRenderbuffers(1, &t.resolved)
+	gl.BindRenderbuffer(gl.RENDERBUFFER, t.resolved)
+	gl.RenderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, BENCH_WIDTH, BENCH_HEIGHT)
 	gl.BindRenderbuffer(gl.RENDERBUFFER, 0)
+	gl.GenFramebuffers(1, &t.resolve_fbo)
+	gl.BindFramebuffer(gl.FRAMEBUFFER, t.resolve_fbo)
+	gl.FramebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, t.resolved)
+	if gl.CheckFramebufferStatus(gl.FRAMEBUFFER) != gl.FRAMEBUFFER_COMPLETE {
+		gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
+		return
+	}
 	gl.BindFramebuffer(gl.FRAMEBUFFER, t.fbo)
 	gl.FramebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, t.color)
 	gl.FramebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, t.depth)
@@ -267,6 +286,12 @@ target_destroy :: proc(t: ^Bench_Target) {
 	}
 	if t.depth != 0 {
 		gl.DeleteRenderbuffers(1, &t.depth)
+	}
+	if t.resolve_fbo != 0 {
+		gl.DeleteFramebuffers(1, &t.resolve_fbo)
+	}
+	if t.resolved != 0 {
+		gl.DeleteRenderbuffers(1, &t.resolved)
 	}
 	t^ = {}
 }
@@ -301,6 +326,7 @@ bench_path :: proc(
 		start_tick := time.tick_now()
 		rl.BeginDrawing()
 		gl.BindFramebuffer(gl.FRAMEBUFFER, target.fbo)
+		// Left as is for the window too: nothing is drawn to it (it is only the GL context).
 		gl.Viewport(0, 0, target.width, target.height)
 		switch path {
 		case .Reference:
@@ -312,7 +338,7 @@ bench_path :: proc(
 				render.COLOR_BACKGROUND_WHITE,
 				.Quads,
 			); err != .None {
-				end_frame()
+				end_frame(target)
 				fmt.eprintfln("error: draw: %v", err)
 				return EXIT_RENDER_ERROR
 			}
@@ -326,12 +352,12 @@ bench_path :: proc(
 				true,
 				ghost,
 			); err != .None {
-				end_frame()
+				end_frame(target)
 				fmt.eprintfln("error: draw: %v", err)
 				return EXIT_RENDER_ERROR
 			}
 		}
-		end_frame()
+		end_frame(target)
 		gl.Finish()
 		elapsed := time.duration_milliseconds(time.tick_since(start_tick))
 		if frame >= BENCH_WARMUP {
@@ -348,9 +374,24 @@ bench_path :: proc(
 	return EXIT_OK
 }
 
-// end_frame flushes raylib's batch into the target, binds the window again and ends raylib's frame.
-end_frame :: proc() {
+// end_frame flushes raylib's batch into the target, resolves its samples into `resolve_fbo`, binds the window again
+// and ends raylib's frame.
+end_frame :: proc(target: ^Bench_Target) {
 	rlgl.DrawRenderBatchActive()
+	gl.BindFramebuffer(gl.READ_FRAMEBUFFER, target.fbo)
+	gl.BindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolve_fbo)
+	gl.BlitFramebuffer(
+		0,
+		0,
+		target.width,
+		target.height,
+		0,
+		0,
+		target.width,
+		target.height,
+		gl.COLOR_BUFFER_BIT,
+		gl.NEAREST,
+	)
 	gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
 	rl.EndDrawing()
 }
