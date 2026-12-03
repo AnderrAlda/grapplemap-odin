@@ -2,6 +2,8 @@ package ui
 
 import "app:core"
 import "app:render"
+import "base:intrinsics"
+import "core:reflect"
 
 // The viewer's logic (docs/specs/phase-3-viewer.md, plan #201): no drawing, no raylib. A `Viewer` is only ever used
 // by pointer: `playing.path` borrows `path[:]`, so copying it while a step plays leaves a dangling slice.
@@ -24,11 +26,12 @@ Action :: enum u8 {
 	Toggle_Swap,
 	Toggle_Style,
 	Cycle_Theme,
+	Cycle_Ghost,
 }
 
 // MODERN_ONLY_ACTIONS act only on the modern render path: without it (`modern_available` false) they do nothing and
 // the HUD leaves their keys out.
-MODERN_ONLY_ACTIONS :: bit_set[Action]{.Toggle_Style, .Cycle_Theme}
+MODERN_ONLY_ACTIONS :: bit_set[Action]{.Toggle_Style, .Cycle_Theme, .Cycle_Ghost}
 
 Viewer :: struct {
 	node:             core.Reoriented_Node,
@@ -45,6 +48,7 @@ Viewer :: struct {
 	style:            render.Render_Style, // the render path the shell draws with (`viewer_set_style`)
 	modern_available: bool, // false: the modern path failed to init, `MODERN_ONLY_ACTIONS` do nothing
 	theme:            render.Theme_Id, // the modern path's colour preset (`Cycle_Theme`); Night is the zero value
+	ghost:            render.Ghost, // the translucent player, by colour (`Cycle_Ghost`, `viewer_ghost_slot`); None = 0
 	scrubbing:        bool,
 	chaser:           core.Position,
 	chaser_valid:     bool,
@@ -183,10 +187,35 @@ viewer_apply :: proc(v: ^Viewer, g: ^core.Graph, a: Action) -> core.Error {
 		}
 	case .Cycle_Theme:
 		if v.modern_available {
-			v.theme = render.Theme_Id((int(v.theme) + 1) % len(render.Theme_Id))
+			v.theme = enum_next(v.theme)
+		}
+	case .Cycle_Ghost:
+		if v.modern_available {
+			v.ghost = enum_next(v.ghost)
 		}
 	}
 	return nil
+}
+
+// enum_next is the value after `x` in declaration order, the last wrapping to the first (`Cycle_Theme`,
+// `Cycle_Ghost`); it does not assume the values are 0..n-1.
+enum_next :: proc(x: $T) -> T where intrinsics.type_is_enum(T) {
+	values := reflect.enum_field_values(T)
+	for v, i in values {
+		if T(v) == x {
+			return T(values[(i + 1) % len(values)])
+		}
+	}
+	return x
+}
+
+// viewer_ghost_slot is the ghost's render slot for `render.modern_draw_scene`. The spec names the ghost by colour
+// ("player 0" = the body drawn in player 0's colour, also with swap on). `viewer_update` applies swap with
+// `core.swap_players` (it exchanges the position arrays) and mirror keeps each player in its array, while
+// `render.sdf_scene_build` colours slot p with `theme.players[p]`: the colour's slot never moves, so the mapping is
+// the identity under mirror and swap (test_viewer_ghost_slot pins every combination).
+viewer_ghost_slot :: proc(v: ^Viewer) -> render.Ghost {
+	return v.ghost
 }
 
 // viewer_set_style sets the render path and whether the modern one can be used; an unavailable modern path forces

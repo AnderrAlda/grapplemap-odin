@@ -127,6 +127,9 @@ test_modern_glsl_defines_match_constants :: proc(t: ^testing.T) {
 		{"SDF_FAR", SDF_FAR},
 		{"MAX_STEPS", MAX_STEPS},
 		{"HIT_EPS", HIT_EPS},
+		{"GHOST_ALPHA", GHOST_ALPHA},
+		{"GHOST_FRESNEL_POWER", GHOST_FRESNEL_POWER},
+		{"GHOST_FRESNEL_STRENGTH", GHOST_FRESNEL_STRENGTH},
 	}
 	seen := 0
 	for w in want {
@@ -628,4 +631,54 @@ test_proxy_aa_margin :: proc(t: ^testing.T) {
 @(private = "file")
 norm :: proc(v: core.V3) -> f64 {
 	return math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+}
+
+@(test)
+test_ghost_player :: proc(t: ^testing.T) {
+	_, ok := ghost_player(.None)
+	testing.expect(t, !ok, "no ghost: every player opaque")
+	p: int
+	p, ok = ghost_player(.Player_0)
+	testing.expect(t, ok && p == 0)
+	p, ok = ghost_player(.Player_1)
+	testing.expect(t, ok && p == 1)
+	// One value per player plus None, None being the zero value (the default).
+	testing.expect_value(t, len(Ghost), core.PLAYER_COUNT + 1)
+	zero: Ghost
+	testing.expect_value(t, zero, Ghost.None)
+}
+
+@(test)
+test_ghost_alpha :: proc(t: ^testing.T) {
+	// Facing the camera = GHOST_ALPHA; edge-on = brighter (fresnel), never above 1; the AA coverage scales it.
+	testing.expect_value(t, ghost_alpha(0, 1), GHOST_ALPHA)
+	edge := ghost_alpha(1, 1)
+	testing.expect(t, abs(edge - min(GHOST_ALPHA + GHOST_FRESNEL_STRENGTH, 1)) < 1e-12)
+	testing.expect(t, edge > GHOST_ALPHA && edge <= 1)
+	prev := ghost_alpha(0, 1)
+	for i in 1 ..= 10 {
+		a := ghost_alpha(f64(i) / 10, 1)
+		testing.expect(t, a >= prev, "the fresnel term grows toward the silhouette")
+		prev = a
+	}
+	testing.expect_value(t, ghost_alpha(0, 0.5), GHOST_ALPHA * 0.5)
+	testing.expect_value(t, ghost_alpha(1, 0), 0)
+	// Out-of-range facing (f32 n·v slightly above 1) is clamped, as in the shader.
+	testing.expect_value(t, ghost_alpha(-0.01, 1), GHOST_ALPHA)
+	testing.expect_value(t, ghost_alpha(1.01, 1), edge)
+	testing.expect(t, GHOST_ALPHA > 0 && GHOST_ALPHA < 1, "translucent")
+}
+
+@(test)
+test_ghost_glsl :: proc(t: ^testing.T) {
+	// The ghost constants come from the #define block and the body shader reads them in code.
+	for name in ([]string{"GHOST_ALPHA", "GHOST_FRESNEL_POWER", "GHOST_FRESNEL_STRENGTH"}) {
+		found := false
+		for d in MODERN_GLSL_DEFINES {
+			found ||= d.name == name
+		}
+		testing.expectf(t, found, "%s is not in MODERN_GLSL_DEFINES", name)
+		testing.expectf(t, glsl_uses(MODERN_BODY_FS, name), "modern_body.fs ignores %s", name)
+	}
+	testing.expect_value(t, BODY_UNIFORM_NAMES[.Ghost], cstring("ghost"))
 }

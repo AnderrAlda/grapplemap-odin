@@ -284,3 +284,71 @@ test_cycle_theme :: proc(t: ^testing.T) {
 	testing.expect_value(t, v.theme, render.Theme_Id.Day)
 	testing.expect(t, v.paused)
 }
+
+@(test)
+test_cycle_ghost :: proc(t: ^testing.T) {
+	g := test_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	testing.expect_value(t, v.ghost, render.Ghost.None)
+
+	// Unavailable modern path: the key does nothing.
+	viewer_set_style(&v, .Modern, false)
+	viewer_apply(&v, &g, .Cycle_Ghost)
+	testing.expect_value(t, v.ghost, render.Ghost.None)
+
+	viewer_set_style(&v, .Modern, true)
+	viewer_apply(&v, &g, .Play_Selected)
+	_, playing := v.playing.?
+	want := [?]render.Ghost{.Player_0, .Player_1, .None}
+	for w in want {
+		viewer_apply(&v, &g, .Cycle_Ghost)
+		testing.expect_value(t, v.ghost, w)
+	}
+	_, still_playing := v.playing.?
+	testing.expect(t, still_playing == playing && !v.paused && !v.mirror && !v.swap)
+	testing.expect_value(t, v.theme, render.Theme_Id.Night)
+	testing.expect_value(t, v.style, render.Render_Style.Modern)
+}
+
+@(test)
+test_viewer_ghost_slot :: proc(t: ^testing.T) {
+	// The ghost is named by colour (phase 4 spec): "player 0" is the body drawn in player 0's colour. `viewer_update`
+	// swaps the position arrays (core.swap_players) and mirror keeps each player in its array, while
+	// sdf_scene_build colours slot p with theme.players[p]; so the colour's slot never moves.
+	g := test_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	viewer_set_style(&v, .Modern, true)
+	for ghost in render.Ghost {
+		for swap in ([]bool{false, true}) {
+			for mirror in ([]bool{false, true}) {
+				v.ghost, v.swap, v.mirror = ghost, swap, mirror
+				testing.expectf(
+					t,
+					viewer_ghost_slot(&v) == ghost,
+					"ghost %v swap %v mirror %v",
+					ghost,
+					swap,
+					mirror,
+				)
+			}
+		}
+	}
+}
+
+@(test)
+test_enum_next :: proc(t: ^testing.T) {
+	// Declaration order, wrapping; no assumption that the values are 0..n-1.
+	Holey :: enum {
+		A = 3,
+		B = 10,
+		C = -1,
+	}
+	testing.expect_value(t, enum_next(Holey.A), Holey.B)
+	testing.expect_value(t, enum_next(Holey.B), Holey.C)
+	testing.expect_value(t, enum_next(Holey.C), Holey.A)
+	testing.expect_value(t, enum_next(render.Theme_Id.Classic), render.Theme_Id.Night)
+}

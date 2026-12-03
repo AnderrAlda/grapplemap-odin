@@ -202,9 +202,11 @@ test_hud_hints_follow_bindings :: proc(t: ^testing.T) {
 	testing.expect(t, len(s) > 0)
 	testing.expect(t, strings.contains(s, "V style"))
 	testing.expect(t, strings.contains(s, "T theme"))
+	testing.expect(t, strings.contains(s, "G ghost"))
 	without := hud_hints(false)
 	testing.expect(t, !strings.contains(without, "V style"))
 	testing.expect(t, !strings.contains(without, "T theme"))
+	testing.expect(t, !strings.contains(without, "G ghost"))
 	for b in BINDINGS {
 		if b.action not_in MODERN_ONLY_ACTIONS {
 			testing.expect(t, strings.contains(without, ACTION_HINTS[b.action]))

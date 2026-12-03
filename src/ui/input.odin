@@ -25,6 +25,7 @@ BINDINGS := []Binding {
 	{.S, false, .Toggle_Swap},
 	{.V, false, .Toggle_Style},
 	{.T, false, .Cycle_Theme},
+	{.G, false, .Cycle_Ghost},
 }
 
 // action_for is the action bound to `key` with `shift` held (pure).
@@ -86,6 +87,7 @@ ACTION_NAMES := [Action]string {
 	.Toggle_Swap     = "S",
 	.Toggle_Style    = "V",
 	.Cycle_Theme     = "T",
+	.Cycle_Ghost     = "G",
 }
 
 // actions_from_names parses a comma-separated list of `ACTION_NAMES` ("M,S,Tab"; "" = none). `ok` is false for an

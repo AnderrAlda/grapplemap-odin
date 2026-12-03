@@ -139,7 +139,7 @@ render_image_modern :: proc(
 
 	rl.BeginTextureMode(target)
 	cam := image_camera(image_ymax(p), heading)
-	err := modern_draw_scene(m, p, cam, f64(w2) / f64(h2), theme, false)
+	err := modern_draw_scene(m, p, cam, f64(w2) / f64(h2), theme, false, .None)
 	rl.EndTextureMode()
 	if err != .None {
 		return .Modern_Draw

@@ -242,6 +242,7 @@ ACTION_HINTS := [Action]string {
 	.Toggle_Swap     = "swap",
 	.Toggle_Style    = "style",
 	.Cycle_Theme     = "theme",
+	.Cycle_Ghost     = "ghost",
 }
 
 // key_label names a bound key for the hint line.
@@ -267,6 +268,8 @@ key_label :: proc(k: rl.KeyboardKey) -> string {
 		return "N"
 	case .S:
 		return "S"
+	case .G:
+		return "G"
 	case .T:
 		return "T"
 	case .V:
