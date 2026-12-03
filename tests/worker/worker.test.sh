@@ -126,7 +126,7 @@ rc=$?
 check "state: rex missing -> clear error" $?
 mkdir -p "$SANDBOX/nojq"
 cp "$BIN/rex" "$SANDBOX/nojq/rex"
-for t in bash env git; do ln -sf "$(command -v $t)" "$SANDBOX/nojq/$t"; done
+for t in bash env git dirname; do ln -sf "$(command -v $t)" "$SANDBOX/nojq/$t"; done
 out=$(PATH="$SANDBOX/nojq" "$B" worker-state w-x 2>&1)
 rc=$?
 [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'jq'
