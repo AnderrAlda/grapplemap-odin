@@ -23,7 +23,12 @@ Action :: enum u8 {
 	Toggle_Mirror,
 	Toggle_Swap,
 	Toggle_Style,
+	Cycle_Theme,
 }
+
+// MODERN_ONLY_ACTIONS act only on the modern render path: without it (`modern_available` false) they do nothing and
+// the HUD leaves their keys out.
+MODERN_ONLY_ACTIONS :: bit_set[Action]{.Toggle_Style, .Cycle_Theme}
 
 Viewer :: struct {
 	node:             core.Reoriented_Node,
@@ -38,7 +43,8 @@ Viewer :: struct {
 	mirror:           bool,
 	swap:             bool,
 	style:            render.Render_Style, // the render path the shell draws with (`viewer_set_style`)
-	modern_available: bool, // false: the modern path failed to init, `Toggle_Style` does nothing
+	modern_available: bool, // false: the modern path failed to init, `MODERN_ONLY_ACTIONS` do nothing
+	theme:            render.Theme_Id, // the modern path's colour preset (`Cycle_Theme`); Night is the zero value
 	scrubbing:        bool,
 	chaser:           core.Position,
 	chaser_valid:     bool,
@@ -174,6 +180,10 @@ viewer_apply :: proc(v: ^Viewer, g: ^core.Graph, a: Action) -> core.Error {
 	case .Toggle_Style:
 		if v.modern_available {
 			v.style = .Reference if v.style == .Modern else .Modern
+		}
+	case .Cycle_Theme:
+		if v.modern_available {
+			v.theme = render.Theme_Id((int(v.theme) + 1) % len(render.Theme_Id))
 		}
 	}
 	return nil

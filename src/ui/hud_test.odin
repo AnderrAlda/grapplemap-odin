@@ -201,10 +201,12 @@ test_hud_hints_follow_bindings :: proc(t: ^testing.T) {
 	s := hud_hints(true)
 	testing.expect(t, len(s) > 0)
 	testing.expect(t, strings.contains(s, "V style"))
+	testing.expect(t, strings.contains(s, "T theme"))
 	without := hud_hints(false)
 	testing.expect(t, !strings.contains(without, "V style"))
+	testing.expect(t, !strings.contains(without, "T theme"))
 	for b in BINDINGS {
-		if b.action != .Toggle_Style {
+		if b.action not_in MODERN_ONLY_ACTIONS {
 			testing.expect(t, strings.contains(without, ACTION_HINTS[b.action]))
 		}
 	}
