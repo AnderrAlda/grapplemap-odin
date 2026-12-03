@@ -36,7 +36,12 @@ MODERN_SOURCES := [?]string {
 
 // MODERN_CHUNKS are the GLSL chunks modern_shader_source inserts (no #version line).
 @(private = "file", rodata)
-MODERN_CHUNKS := [?]string{MODERN_SDF_GLSL, MODERN_SHADOW_LOOKUP_GLSL}
+MODERN_CHUNKS := [?]string {
+	MODERN_SDF_DATA_GLSL,
+	MODERN_SDF_GLSL,
+	MODERN_SHADOW_LOOKUP_GLSL,
+	MODERN_AO_GLSL,
+}
 
 @(test)
 test_modern_shader_source :: proc(t: ^testing.T) {
@@ -295,7 +300,14 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(string(MODERN_BG_VS), "\nin "))
 	// Every body uniform is declared in one of the body shaders; the proxy's position attribute in the vertex one.
 	body := strings.concatenate(
-		{MODERN_BODY_VS, MODERN_SDF_GLSL, MODERN_SHADOW_LOOKUP_GLSL, MODERN_BODY_FS},
+		{
+			MODERN_BODY_VS,
+			MODERN_SDF_DATA_GLSL,
+			MODERN_SDF_GLSL,
+			MODERN_SHADOW_LOOKUP_GLSL,
+			MODERN_AO_GLSL,
+			MODERN_BODY_FS,
+		},
 		context.temp_allocator,
 	)
 	for name in BODY_UNIFORM_NAMES {
@@ -319,12 +331,18 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 	// Every mat uniform is declared in one of the mat shaders; the quad comes from gl_VertexID (no attributes).
 	mat := strings.concatenate(
-		{MODERN_MAT_VS, MODERN_SHADOW_LOOKUP_GLSL, MODERN_MAT_FS},
+		{
+			MODERN_MAT_VS,
+			MODERN_SDF_DATA_GLSL,
+			MODERN_SHADOW_LOOKUP_GLSL,
+			MODERN_AO_GLSL,
+			MODERN_MAT_FS,
+		},
 		context.temp_allocator,
 	)
 	for name in MAT_UNIFORM_NAMES {
 		found := false
-		for decl in ([]string{"vec2", "vec3", "vec4", "mat4", "sampler2DShadow"}) {
+		for decl in ([]string{"vec2", "vec3", "vec4", "mat4", "sampler2D", "sampler2DShadow"}) {
 			want := strings.concatenate(
 				{"uniform ", decl, " ", string(name), ";"},
 				context.temp_allocator,
@@ -340,9 +358,9 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 		testing.expectf(t, glsl_uses(MODERN_MAT_FS, name), "modern_mat.fs ignores %s", name)
 	}
 	testing.expect(t, !strings.contains(MODERN_MAT_VS, "\nin "))
-	// The shadow program: modern_body.vs + the SDF chunk + modern_shadow.fs.
+	// The shadow program: modern_body.vs + the data and SDF chunks + modern_shadow.fs.
 	shadow := strings.concatenate(
-		{MODERN_BODY_VS, MODERN_SDF_GLSL, MODERN_SHADOW_FS},
+		{MODERN_BODY_VS, MODERN_SDF_DATA_GLSL, MODERN_SDF_GLSL, MODERN_SHADOW_FS},
 		context.temp_allocator,
 	)
 	for name in SHADOW_UNIFORM_NAMES {
