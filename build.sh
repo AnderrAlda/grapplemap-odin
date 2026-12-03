@@ -127,6 +127,7 @@ cmd_test() {
 	bash tests/hooks/protect-paths.test.sh
 	bash tests/changelog/fragments.test.sh
 	bash tests/worktree/worktree.test.sh
+	bash tests/worker/worker.test.sh
 	# The sandbox regression test runs this function nested; the nested run skips it and the Odin packages.
 	[ -n "${GM_IN_SANDBOX_REGRESSION:-}" ] && return 0
 	bash tests/lib/sandbox.test.sh
@@ -340,12 +341,88 @@ cmd_worktree_remove() {
 	echo "Removed worktree $wt and branch $branch"
 }
 
-# space-id <branch>: stable Herdr space id ("sp" + 32 hex) derived from the branch name, so a worker relaunched for the
-# same branch lands in the same space. Used by /orchestrate as the herdr.space label.
-cmd_space_id() {
-	local branch="${1:?usage: ./build.sh space-id <branch>}" hash
-	hash=$(printf '%s' "$branch" | git hash-object --stdin) || return 1
-	printf 'sp%s\n' "${hash:0:32}"
+# worker-state <w-name>: state of a worker's Rex session (#266): idle|working|done|blocked|error, or "unknown" when
+# the root program_status record is missing (e.g. a claude that does not publish OSC 7501). Fails when the session
+# does not exist. Only `w-*` sessions are accepted, so the permission rule for it cannot reach other sessions.
+worker_check() { # worker_check <name>: validates the name and the tools
+	case "${1:-}" in
+	w-?*) ;;
+	*) echo "error: worker name must start with 'w-' (got '${1:-}')" >&2; return 2 ;;
+	esac
+	command -v rex >/dev/null || { echo "error: rex not found in PATH" >&2; return 1; }
+	command -v jq >/dev/null || { echo "error: jq not found in PATH" >&2; return 1; }
+}
+
+cmd_worker_state() {
+	worker_check "${1:-}" || return
+	local out
+	out=$(rex block call -s "$1" program_status) || return 1
+	printf '%s' "$out" | jq -r '[.records[]? | select((.id // "") == "")][0].state // "unknown"'
+}
+
+# worker-kill <w-name>: kills exactly one worker session (a single `w-*` name; `rex kill` itself takes several
+# sessions, so the permission rule is on this wrapper and not on `rex kill`).
+cmd_worker_kill() {
+	[ "$#" -eq 1 ] || { echo "usage: ./build.sh worker-kill <w-name>" >&2; return 2; }
+	worker_check "$1" || return
+	rex kill "$1"
+}
+
+# worker-wait <w-name> [--for DUR]: blocks until the worker's root program_status leaves "working" and prints the new
+# state; prints "timeout" (exit 0) after DUR (<n>[s|m|h], default 10m). No polling: it follows `rex events`.
+# The stream is opened before the second state read; at the deadline the state is read once more, so a change that
+# slipped in between is not lost. Exit != 0 when the session is missing or the event stream ends early.
+cmd_worker_wait() {
+	local name="${1:-}" dur=10m secs state pid line rc end left fifo
+	worker_check "$name" || return
+	shift
+	case "${1:-}" in
+	--for) dur="${2:?usage: ./build.sh worker-wait <w-name> [--for DUR]}" ;;
+	"") ;;
+	*) echo "usage: ./build.sh worker-wait <w-name> [--for DUR]" >&2; return 2 ;;
+	esac
+	# DUR: <n>[s|m|h]. Deadline kept with bash's `read -t`, so no GNU `timeout` is needed (absent on macOS).
+	[[ "$dur" =~ ^([0-9]+)([smh]?)$ ]] || { echo "error: bad duration '$dur' (use <n>[s|m|h])" >&2; return 2; }
+	secs=$((10#${BASH_REMATCH[1]}))
+	case "${BASH_REMATCH[2]}" in m) secs=$((secs * 60)) ;; h) secs=$((secs * 3600)) ;; esac
+	state=$(cmd_worker_state "$name") || return 1
+	[ "$state" = working ] || { printf '%s\n' "$state"; return 0; }
+	# A FIFO and a fixed fd (not `{fd}`/`$!` of a process substitution) so it also runs on macOS's bash 3.2.
+	fifo=$(mktemp -u "${TMPDIR:-/tmp}/worker-wait.XXXXXX") || return 1
+	mkfifo "$fifo" || return 1
+	rex events -s "$name" --json >"$fifo" 2>/dev/null &
+	pid=$!
+	disown "$pid" 2>/dev/null || true # no "Terminated" job notice when it is killed (bash 3.2)
+	trap "kill $pid 2>/dev/null || true; rm -f '$fifo'" EXIT
+	exec 3<"$fifo"
+	state=$(cmd_worker_state "$name") || { kill "$pid" 2>/dev/null || true; return 1; }
+	[ "$state" = working ] || { kill "$pid" 2>/dev/null || true; exec 3<&-; printf '%s\n' "$state"; return 0; }
+	end=$((SECONDS + secs))
+	rc=0
+	while :; do
+		left=$((end - SECONDS))
+		[ "$left" -gt 0 ] || { rc=0; break; }
+		IFS= read -r -t "$left" line <&3 && rc=0 || rc=$?
+		[ "$rc" -eq 0 ] || break
+		state=$(printf '%s' "$line" | jq -r '
+			.payload.event.payload
+			| select(.name == "program_status_changed" and ((.payload.id // "") == ""))
+			| .payload.record.state | select(. != "working")') || continue
+		[ -z "$state" ] && continue
+		kill "$pid" 2>/dev/null || true
+		exec 3<&-
+		printf '%s\n' "$state"
+		return 0
+	done
+	kill "$pid" 2>/dev/null || true
+	exec 3<&-
+	# Deadline (loop exhausted, or read timed out: rc > 128) or a cut stream (EOF): decide by a last state read.
+	state=$(cmd_worker_state "$name") || return 1
+	[ "$state" = working ] || { printf '%s\n' "$state"; return 0; }
+	# bash 3.2 returns 1 (not > 128) when `read -t` times out, so the clock decides: before the deadline it is EOF.
+	if [ "$rc" -eq 0 ] || [ "$rc" -gt 128 ] || [ "$SECONDS" -ge "$end" ]; then echo timeout; return 0; fi
+	echo "error: rex events for $name ended early (server restarted?)" >&2
+	return 1
 }
 
 # oracle [--sample]|--full|--update-full-hashes|--test|--images: runs the oracle dumper (tools/oracle, #34, #35) in
@@ -532,10 +609,12 @@ golden-measure-inner) cmd_golden_measure_inner "$@" ;;
 ci) cmd_ci ;;
 worktree) cmd_worktree "$@" ;;
 worktree-remove) cmd_worktree_remove "$@" ;;
-space-id) cmd_space_id "$@" ;;
+worker-state) cmd_worker_state "$@" ;;
+worker-wait) cmd_worker_wait "$@" ;;
+worker-kill) cmd_worker_kill "$@" ;;
 oracle) cmd_oracle "$@" ;;
 *)
-	echo "usage: ./build.sh {setup|check|changelog-check [dir]|fmt|fmt-check|debug|release|run|test|test-golden [--update]|golden-measure [lines|quads] [16|raylib]|bench|bench-render|ci|worktree <branch>|worktree-remove <branch>|space-id <branch>|oracle [--sample]|--full|--update-full-hashes|--test|--images}"
+	echo "usage: ./build.sh {setup|check|changelog-check [dir]|fmt|fmt-check|debug|release|run|test|test-golden [--update]|golden-measure [lines|quads] [16|raylib]|bench|bench-render|ci|worktree <branch>|worktree-remove <branch>|worker-state <w-name>|worker-wait <w-name> [--for DUR]|worker-kill <w-name>|oracle [--sample]|--full|--update-full-hashes|--test|--images}"
 	exit 2
 	;;
 esac

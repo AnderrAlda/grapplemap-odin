@@ -5,7 +5,7 @@ Visor/editor moderno de grafos de posiciones de grappling (reimplementación en 
 render moderno; UX simple; base para editar mi propio grafo. Nativo primero, wasm después.
 
 ## Comandos
-`./build.sh setup|check|fmt|fmt-check|debug|release|run|test|test-golden|golden-measure [lines|quads] [16|raylib]|bench|bench-render|smoke|ci|worktree <rama>|worktree-remove <rama>|oracle [--sample]|--full|--update-full-hashes|--test|--images`
+`./build.sh setup|check|fmt|fmt-check|debug|release|run|test|test-golden|golden-measure [lines|quads] [16|raylib]|bench|bench-render|smoke|ci|worktree <rama>|worktree-remove <rama>|worker-state <w-name>|worker-wait <w-name> [--for DUR]|oracle [--sample]|--full|--update-full-hashes|--test|--images`
 Toolchain: Odin fijado en `.odin-version`; `odinfmt`/`ols` en `~/.local/bin`; `jq` requerido por los hooks.
 App: `grapplemap [--headless] [--frames N] [--load <file>] [--show <entidad>]` (solo en debug: `--actions M,S,Tab` y `--screenshot <png>`, para `docs/screenshots/`): visor interactivo de la BD (`--load` o, por defecto, `reference/GrappleMap/GrappleMap.txt`); `--show` arranca en esa posición/transición (nodo 0 si no se da); `--load` imprime el resumen del grafo (`--headless` con `--load`: sin ventana). Sin BD legible: ventana «no database» (exit 0), o exit 5 con `--show`; entidad desconocida: exit 6.
 Teclas del visor (`src/ui/input.odin`, `BINDINGS`): Tab/Shift+Tab elegir transición · Enter reproducir · N llegar al final · Esc volver · Espacio pausa · `[`/`]` velocidad · L bucle · M espejo · S intercambiar jugadores · V alternar render moderno/referencia (ausente si el moderno no arranca: aviso en stderr y el visor sigue con el de referencia) · T ciclar tema Night → Day → Classic · G fantasma: ninguno → jugador 0 → jugador 1, por color (también con S) (T y G solo con el moderno, como V); cámara: arrastrar con el ratón, rueda, flechas, Inicio/Fin, R reinicia.
@@ -45,7 +45,7 @@ Cuándo hacer `/clear` en MAIN y qué decir después: [Reanudar MAIN](docs/ai-wo
 Todo issue y todo PR llevan labels (`type:`, `area:`, `phase-N`) y el milestone de su fase, desde que se crean.
 Los hallazgos no bloqueantes del revisor que van a issue se crean con label `tech-debt` y milestone `Backlog`, salvo que sean `priority:high` (esos van al milestone de la fase en curso).
 Flujo: `/spec` (fase) → `/plan <issue>` → sesión limpia + `/start-task <issue>` → `/pr` (revisor adversarial).
-Desde la sesión MAIN, `/orchestrate` coordina los workers por worktree con `hc` (herdr-core) y lleva los PR hasta ready; el merge sigue siendo mío. En un worker, `/start-task` ya encadena `/pr`.
+Desde la sesión MAIN, `/orchestrate` coordina los workers por worktree con `rex` (una sesión Rex `w-<slug>` por worker) y lleva los PR hasta ready; el merge sigue siendo mío. En un worker, `/start-task` ya encadena `/pr`.
 Reparto de modelos y detalle: `docs/ai-workflow.md`.
 
 ## Hecho = (cada PR)

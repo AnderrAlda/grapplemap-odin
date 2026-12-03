@@ -41,17 +41,17 @@ El repo es privado sin plan Pro, así que GitHub no puede proteger `main`. La pr
 ## Worktrees (varios agentes)
 `./build.sh worktree <rama>` crea `../grapplemap-odin-wt/<rama>`. Un worktree por rama/agente; nunca dos agentes en la misma rama.
 
-## Orquestación (MAIN + Herdr)
+## Orquestación (MAIN + Rex)
 **«Sigue trabajando»:** si la sesión se llama MAIN, está en la raíz del repo en `main` y dices «sigue trabajando» (o similar), MAIN hace el inventario, elige el siguiente lote (≤3 issues de la fase en curso por prioridad, sin ficheros solapados), escribe sus planes y te los presenta **juntos en una sola petición de aprobación**. Con tu OK ejecuta `/orchestrate` sobre el lote hasta dejar los PR ready, te avisa para que mergees, limpia y propone el siguiente lote. Solo pregunta en las escalaciones de `/orchestrate` §5 (punto 4 de abajo).
 MAIN debe correr en Opus: `opusplan` solo es Opus en plan mode, así que tras aprobar el lote MAIN orquestaría en Sonnet.
-La app Herdr corre sus terminales en herdr-core (`hc`); el CLI `herdr` antiguo no los ve. `herdr-app` solo coloca ventanas (y solo existe en el Mac); `hc` funciona igual en el Mac y en el servidor.
-La sesión `MAIN` (raíz del repo, en `main`, sin editar código; recomendado en el servidor de Hetzner, para que siga aunque el portátil duerma, pero lanza los workers en la máquina donde corre) coordina los workers con `/orchestrate`:
-1. Inventario de issues, PRs, worktrees y agentes (`gh`, `git worktree list`, `hc ls`).
-2. Por cada issue con **plan aprobado por ti** (o un cambio de una frase): `./build.sh worktree <rama>` → `hc run --bg --outlive-parent --name w-<slug> --cwd <worktree> --label herdr.space=sp<32 hex de ./build.sh space-id <rama>> claude --model <m> --permission-mode auto "/start-task <N> <ruta del plan>"`
-   (la app abre un space nuevo con el nombre de la carpeta del worktree; el id es estable por rama). La slash command va como **prompt inicial** porque `claude` la interpreta como escrita por el usuario; con `hc send` llegaría envuelta en `<hc from=...>` como texto
+Cada worker es una sesión de Rex (`rex`), que vive en el servidor Rex y no depende de MAIN. (Antes: Herdr/`hc`, #68, #79; migrado en #266.)
+La sesión `MAIN` (raíz del repo, en `main`, sin editar código; los workers se lanzan en el servidor Rex donde corre) coordina los workers con `/orchestrate`:
+1. Inventario de issues, PRs, worktrees y agentes (`gh`, `git worktree list`, `rex ls`).
+2. Por cada issue con **plan aprobado por ti** (o un cambio de una frase): `./build.sh worktree <rama>` → `rex new w-<slug> -c <worktree> -- claude --model <m> --permission-mode auto "/start-task <N> <ruta del plan>"`
+   (una sesión Rex por worker, con el mismo nombre `w-<slug>`). La slash command va como **prompt inicial** porque `claude` la interpreta como escrita por el usuario; con `rex send` llegaría como texto pegado
    y no se ejecutaría. Cada worker hace **todo el recorrido solo**: `/start-task` (setup, copia y commitea el plan aprobado, implementa, `./build.sh ci`) y luego la skill `pr`
    (invocable por workers: revisión, PR draft, espera de CI, ready). Como mucho 3 workers a la vez.
-3. MAIN vigila con `hc wait` / `hc read` (nunca sleep ni polling; el estado está en `.status.state` de `hc get --json`) y verifica el resultado contra la evidencia: CI verde + `code-reviewer`
+3. MAIN vigila con `./build.sh worker-wait` / `rex capture` (nunca sleep ni polling; `worker-wait` sigue los eventos `program_status_changed` de Rex, que Claude Code publica por OSC 7501; el estado puntual es `./build.sh worker-state`) y verifica el resultado contra la evidencia: CI verde + `code-reviewer`
    sin bloqueantes + checklist completo (mismo commit). Si el worker no lo dejó ready, lo pasa a ready sin preguntar y te avisa. **El merge es siempre tuyo** (`gh pr merge` sigue en `deny`).
    Tras cada merge tuyo, MAIN pide a los workers con PR abierto que hagan `git merge origin/main` (sin force-push) si hay conflicto en un fichero compartido: CI verde y nueva revisión sobre el nuevo HEAD.
    Changelog: los PR no editan `CHANGELOG.md`; cada uno añade `changelog.d/<issue>-<slug>.md` (ver `changelog.d/README.md`; `./build.sh check` valida el formato) y la skill `release` los pliega en la sección de la versión.
@@ -60,8 +60,8 @@ La sesión `MAIN` (raíz del repo, en `main`, sin editar código; recomendado en
    irreversible no cubierta por `allow`.
 Para que los workers no se detengan a pedir permiso, `git push`, `gh pr create/ready/edit/comment`, `gh issue create/edit/comment`,
 `gh api -X PATCH repos/{owner}/{repo}/pulls/*` (solo para editar el cuerpo de un PR cuando `gh pr edit` falla en un `gh` antiguo; `gh api` en general NO está en `allow`, porque podría hacer merges por la API)
-y estos subcomandos `hc` están en `allow` en `.claude/settings.json`: `ls|get|read|wait` (solo lectura), `run --bg`, y `send|kill|rm` **solo para terminales llamados `w-*`**,
-con un `deny` de `hc send --force`. `hc exec`, `hc keys`, `hc interrupt` y `hc run` sin `--bg` NO están en `allow`. Riesgo residual asumido: `hc run --bg` puede arrancar cualquier
+y estos comandos `rex` están en `allow` en `.claude/settings.json`: `ls`, `whoami`, `new w-*`, `capture|send` **solo para sesiones `w-*`**, `./build.sh worker-kill` (un único `w-*`; `rex kill` admite varias sesiones y por eso no está en `allow`), `send-key` solo con `enter`, más `./build.sh worker-state|worker-wait w-*`.
+`rex send-key` con otras teclas, `rex do`, `rex api call` y `rex run` NO están en `allow`. Riesgo residual asumido: `rex new w-*` puede arrancar cualquier
 programa y ni los `deny` ni el guard analizan ese texto interior; se mitiga por convención (MAIN solo lanza `claude` para sus workers). Los `deny` (merge, force-push, push a `main`) siguen igual y el guard de push bloquea además
 `--mirror`, `--all` y `+refspec`.
 Limpieza: tras cada merge MAIN elimina el worktree, borra la rama local (`-D`, por el squash) y hace `git fetch --prune` (GitHub ya borra la remota),
@@ -72,7 +72,7 @@ y si no, no borra nada, muestra el estado y sale con error; si sí, ejecuta `git
 MAIN nunca responde a un diálogo de permisos de otro agente. `./build.sh worktree` no ejecuta `./build.sh setup`: lo hace el worker.
 
 ### Reanudar MAIN
-- **Cuándo es seguro `/clear`:** con el lote cerrado: sus PR mergeados y limpiados (§4b de `/orchestrate`), ningún plan pendiente de tu aprobación y ningún worker `blocked`/`error`. `/clear` no mata a los workers (van con `--outlive-parent`) y el estado vive en issues, PR y `docs/plans/`, no en la sesión; si queda un worker vivo, MAIN te dice cuál (`hc ls`, `w-*`) para que la sesión nueva lo encuentre.
+- **Cuándo es seguro `/clear`:** con el lote cerrado: sus PR mergeados y limpiados (§4b de `/orchestrate`), ningún plan pendiente de tu aprobación y ningún worker `blocked`/`error`. `/clear` no mata a los workers (viven en el servidor Rex) y el estado vive en issues, PR y `docs/plans/`, no en la sesión; si queda un worker vivo, MAIN te dice cuál (`rex ls`, `w-*`) para que la sesión nueva lo encuentre.
 - **Dónde:** en la terminal de MAIN, en la raíz del repo y en `main`.
 - **Qué decir:** `/rename MAIN` y después «sigue trabajando».
 - **Aviso:** MAIN termina el cierre de lote (tras la limpieza: normalmente `sí`) y cada propuesta del siguiente lote (con planes pendientes de tu OK: `no`) con el bloque fijo «Momento de /clear: sí|no» (ver `.claude/skills/orchestrate/SKILL.md`).
