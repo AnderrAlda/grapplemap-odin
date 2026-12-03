@@ -22,8 +22,6 @@ BENCH_FRAMES :: #config(BENCH_FRAMES, 600) // `-define:BENCH_FRAMES=n` only for 
 BENCH_WARMUP :: #config(BENCH_WARMUP, 30)
 FRAME_DT :: 1.0 / 60.0 // the playback clock advances as at 60 fps, whatever the real frame time
 TARGET_P95_MS :: 16.6
-GL_RENDERER_STRING :: 0x1F01
-GL_SAMPLES :: 0x80A9
 
 EXIT_OK :: 0
 EXIT_LOAD_ERROR :: 1
@@ -83,6 +81,7 @@ run :: proc() -> int {
 		return EXIT_RENDER_ERROR
 	}
 	defer rl.CloseWindow()
+	rl.ClearWindowState({.VSYNC_HINT}) // the driver may default to vsync
 	rl.SetTargetFPS(0)
 
 	scene: render.Reference_Renderer
@@ -99,8 +98,8 @@ run :: proc() -> int {
 	defer render.modern_destroy(&modern)
 
 	samples: i32
-	gl.GetIntegerv(GL_SAMPLES, &samples)
-	fmt.printfln("GL renderer: %s", gl.GetString(GL_RENDERER_STRING))
+	gl.GetIntegerv(gl.SAMPLES, &samples)
+	fmt.printfln("GL renderer: %s", gl.GetString(gl.RENDERER))
 	fmt.printfln(
 		"%dx%d, MSAA samples=%d, %s, %d frames (+%d warm-up) per path",
 		rl.GetRenderWidth(),
@@ -111,6 +110,14 @@ run :: proc() -> int {
 		BENCH_WARMUP,
 	)
 
+	comparable := rl.GetRenderWidth() == WIDTH && rl.GetRenderHeight() == HEIGHT
+	if !comparable {
+		fmt.printfln(
+			"warning: the window is not %dx%d: numbers are not comparable with the target",
+			WIDTH,
+			HEIGHT,
+		)
+	}
 	verdict_ok := true
 	for path in Path {
 		times: [BENCH_FRAMES]f64
@@ -129,7 +136,9 @@ run :: proc() -> int {
 			verdict_ok = false
 		}
 	}
-	if verdict_ok {
+	if !comparable {
+		fmt.printfln("verdict: not comparable (window size differs from %dx%d)", WIDTH, HEIGHT)
+	} else if verdict_ok {
 		fmt.printfln("verdict: modern p95 <= %.1f ms: target met", TARGET_P95_MS)
 	} else {
 		fmt.printfln(
