@@ -97,6 +97,11 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		render.modern_destroy(&modern)
 	}
 	ui.viewer_set_style(&v, viewer_style(state), modern_ok)
+	// Shader hot reload (debug builds, modern renderer only).
+	when ODIN_DEBUG {
+		hot: render.Hot_Reload
+		render.hot_reload_init(&hot, render.HOT_RELOAD_SHADER_DIR, rl.GetTime())
+	}
 
 	codepoints := ui.font_codepoints(g)
 	defer delete(codepoints)
@@ -160,6 +165,11 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		shown = ui.viewer_update(&v, g, dt)
 		render.camera_follow(&cam, render.camera_offset_for(shown), dt)
 
+		when ODIN_DEBUG {
+			if modern_ok {
+				render.hot_reload_poll(&modern, &hot, rl.GetTime())
+			}
+		}
 		rl.BeginDrawing()
 		// A minimised window can report a zero size: skip drawing (the clock keeps running), no NaN projection.
 		if w, h := rl.GetRenderWidth(), rl.GetRenderHeight(); w > 0 && h > 0 {
