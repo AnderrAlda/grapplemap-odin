@@ -85,6 +85,8 @@ ADR 0008: the numbers keep changing, the ADR records decisions.
 
 - **Graph in an arena** (`core:mem/virtual`): built once per load, freed in one go. Inside it, references are
   indices into slices, never pointers, so the graph can be copied, serialized and checked without fix-ups.
+- **Search index** (`core.Search_Index`, phase 5): built by `search_index_build` after `load_graph` in a few blocks of
+  the caller's allocator, owned by the caller (`search_index_destroy`); it refers to nodes and edges by index.
 - **Per frame**: `context.temp_allocator`, emptied with `free_all` at the end of each frame.
 - **Leaks**: debug builds wrap the default allocator in `mem.Tracking_Allocator` and report leaks at exit
   (`TRACK_LEAKS :: ODIN_DEBUG`, `src/main.odin:13,28-45`); tests run under the tracking allocator of `core:testing`
