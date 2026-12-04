@@ -53,19 +53,19 @@ Two paths draw the same `core` frame; the viewer defaults to the modern one (`V`
 reference one if the modern one fails to start ([ADR 0008](adr/0008-modern-render-path.md)).
 
 - **Reference** (`reference.odin`, `mesh.odin`, `shaders/reference.{vs,fs}`): the original's triangle mesh and fixed lighting
-  ([ADR 0006](adr/0006-body-rendering.md)). The only path of `render_image` by default and of the golden images.
+  ([ADR 0006](adr/0006-body-rendering.md)). Used by `render_image` and the golden images; `--image` uses it by default.
 - **Modern** (`modern.odin`, `sdf.odin`, `ao.odin`, `shadow.odin`, `theme.odin`, `light_rig.odin`, `shaders/modern_*`): the body as an
-  SDF raymarched in a fragment shader; primitives built on the CPU in `f64` (`sdf.odin`) and packed in a data texture. Per frame, 5 passes:
-  1. shadow map (the same SDF, marched from the key light);
-  2. background gradient;
+  SDF raymarched in a fragment shader; primitives built on the CPU in `f64` (`sdf.odin`) and packed in a data texture. Per frame, up to 5 passes:
+  1. background gradient;
+  2. shadow map (the same SDF, marched from the key light);
   3. tatami mat (shadow lookup + analytic AO);
-  4. bodies (proxy box per player, back faces only, writing `gl_FragDepth`; key + fill + rim light attached to the camera,
+  4. bodies (proxy box per player, back faces only, writing `gl_FragDepth`; key + fill + rim light following the camera,
      alpha-to-coverage edges);
   5. ghost player, alpha-blended last (`G`).
-  Cost control: the **limb cull** keeps only the primitives that can reach each pixel (per player, exact, in the SDF and the AO) and
+  Cost control: the **limb cull** skips the limb primitives that cannot change the distance at the evaluated point (exact, in the SDF and the AO) and
   the march is **over-relaxed** (`MARCH_OMEGA`) with a one-pass normal and hit colour (#268, #270).
-- **Hot reload** (debug builds only, `hot_reload.odin`): shader files are watched and relinked without restarting; release builds embed
-  the shaders with `#load` and compile none of it.
+- **Hot reload** (debug builds only, `hot_reload.odin`): shader files are watched and relinked without restarting; both builds embed the shaders with `#load` (debug falls back to those copies if the files are missing);
+  release builds compile none of the reload code.
 
 ### Render performance
 
@@ -102,6 +102,7 @@ ADR 0008: the numbers keep changing, the ADR records decisions.
 | Oracle self-check | the dumper over `tools/oracle/dump/testdata/` | `./build.sh oracle --test` (Docker) |
 | Golden images | `tests/golden_runner/` renders the 9 cases of its golden set in the pinned Mesa image (`tools/golden`) and compares the decoded pixels, exactly, with `tests/golden/*.png` | `./build.sh test-golden [--update]` (Docker; the CI `golden` job) |
 | Viewer smoke | the debug build runs the viewer on the real DB under Xvfb: `--show t337 --frames 120` (a step that plays), `--show p96 --frames 30` (a position at rest), `--style reference --show p96 --frames 120` (the reference path), `--frames 20` (default DB) and `--image p96 <png> --style modern` (non-empty file); the viewer runs use the modern path and few frames because llvmpipe takes ~0.4 s/frame in CI (#236); each must exit 0 (3 = leak or bad free, from the tracking allocator; the binary is `-debug` without ASan/LSan because loading the real DB under ASan takes minutes, #229; ASan stays in `./build.sh test`) | `./build.sh smoke` (needs the submodule, not part of `ci`; the CI `build` job, ubuntu + debug) |
+| Render bench | `bench/render`: `t337` at 1920×1080 MSAA 4×, p50/p95 per frame and GPU time per pass, reference vs modern, against 16.6 ms ([Render performance](#render-performance)) | `./build.sh bench-render` (needs a display and the submodule, not part of `ci`) |
 | Hook tests | `tests/hooks/*.test.sh` | `./build.sh test` |
 
 - The **oracle** is the original GrappleMap, pinned and built in Docker; it is the source of truth
