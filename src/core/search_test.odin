@@ -200,8 +200,8 @@ test_search_text :: proc(t: ^testing.T) {
 	expect_search(t, &idx, {text = "nothing"}, {}, {})
 }
 
-// Divergence 1: the original's `split(' ')` yields empty pieces and `indexOf("")` matches everything; ours ignores
-// them, so leading, trailing and repeated spaces change nothing.
+// Divergence 1: the original's `split(' ')` yields empty pieces, which only reject entries without description or
+// tags (anonymous nodes, already out); ours ignores them, so leading, trailing and repeated spaces change nothing.
 @(test)
 test_search_empty_pieces :: proc(t: ^testing.T) {
 	g, ok := fixture(t)

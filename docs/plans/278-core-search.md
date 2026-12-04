@@ -6,6 +6,12 @@ verification" 2) · docs/original.md §8.2 · original `src/search.js:273-350,49
 Model: opus. TDD: every test below is written and seen failing before the code. Target < 400 lines of diff; if the
 tests push it over, split: PR 1 index + `search`, PR 2 `refinements` + fidelity counts (`changelog.d/278-…-2.md`).
 
+## Desviaciones (PR 1)
+- El índice vive en bloques del allocator del llamador, no en un `virtual.Arena` propio: un arena virtual no
+  admite allocator inyectado (sin test de fallo de asignación) y `mem.Dynamic_Arena` ignora los fallos de `append`.
+- Los recuentos de fidelidad de `search` van en el PR 1 (prueban su código); el PR 2 añade `refinements` y su
+  recuento de fidelidad (código en el commit 02960b6).
+
 ## Pasos
 1. **Read the original first** (CLAUDE.md: never assume the format): which tags a transition has in the JS DB
    (`tags(edge)` in `src/js_conversions.cpp:113` → `src/metadata.cpp`), and whether they are the sequence's own

@@ -77,15 +77,19 @@ test_search_db :: proc(t: ^testing.T) {
 			include = make([]core.Tag_Id, len(c.include), context.temp_allocator),
 			exclude = make([]core.Tag_Id, len(c.exclude), context.temp_allocator),
 		}
+		known := true
 		for name, k in c.include {
 			id, found := core.tag_id(&idx, name)
-			testing.expectf(t, found, "tag %q", name)
+			known &&= testing.expectf(t, found, "tag %q", name)
 			q.include[k] = id
 		}
 		for name, k in c.exclude {
 			id, found := core.tag_id(&idx, name)
-			testing.expectf(t, found, "tag %q", name)
+			known &&= testing.expectf(t, found, "tag %q", name)
 			q.exclude[k] = id
+		}
+		if !known {
+			continue
 		}
 		nodes, steps, serr := core.search(&idx, q, context.temp_allocator)
 		if !testing.expectf(t, serr == nil, "search(%v): %v", c, serr) {

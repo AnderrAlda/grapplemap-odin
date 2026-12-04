@@ -13,12 +13,17 @@ import "core:unicode/utf8"
 // sequence, sorted (`set<string>`, src/metadata.cpp:56-62). Anonymous nodes have no description, hence no tags.
 //
 // Two divergences, both named in tests:
-//  1. empty pieces of the text (leading, trailing or repeated spaces) are ignored; the original's `indexOf("")`
-//     matches everything, so for it they change nothing either, except that it keeps them as pieces;
+//  1. empty pieces of the text (leading, trailing or repeated spaces) are ignored. The original keeps them, and
+//     `any_has_substr(a, "")` is true for any non-empty `a`: an empty piece only rejects entries with neither
+//     description nor tags, i.e. anonymous nodes, already out by divergence 2. No result changes;
 //  2. anonymous nodes are never results (the original lists them, with description "?", only until the text box
 //     is first edited, src/gm.js:570-594).
 
 Tag_Id :: distinct int
+
+// NO_END: `from`/`to` of `entry_matches`/`edge_kinda_has_tag` for a node (it has no ends).
+@(private = "file")
+NO_END :: -1
 
 // Search_Entry: a node or the own part of an edge. `lines` = lower-cased description lines; `tags` sorted.
 Search_Entry :: struct {
@@ -38,10 +43,13 @@ Search_Edge :: struct {
 // but only one copy may be destroyed.
 Search_Index :: struct {
 	tags:        []string, // `db.tags`: every tag, sorted bytewise, unique; `Tag_Id` indexes it
-	lower_tags:  []string, // `tags` lower-cased (`any_has_substr` lowers the tag)
+	// `tags` lower-cased (`any_has_substr` lowers the tag). Every tag is also in a description line, so for now a
+	// piece found in a tag is always found in the lines too; kept for fidelity.
+	lower_tags:  []string,
 	nodes:       []Search_Entry, // one per graph node; anonymous nodes have empty entries
 	edges:       []Search_Edge, // one per graph edge, in file order
 	named_count: int,
+	// Internal storage (the blocks above point into them); do not use outside `search.odin`.
 	text:        []byte,
 	strs:        []string,
 	ids:         []Tag_Id,
@@ -178,7 +186,7 @@ search :: proc(
 	pieces := query_pieces(q.text) or_return
 	found := make([dynamic]int, context.temp_allocator) or_return
 	for i in 0 ..< idx.named_count {
-		if entry_matches(idx, idx.nodes[i].lines, idx.nodes[i].tags, -1, -1, q, pieces) {
+		if entry_matches(idx, idx.nodes[i].lines, idx.nodes[i].tags, NO_END, NO_END, q, pieces) {
 			append(&found, i) or_return
 		}
 	}
@@ -213,7 +221,7 @@ query_pieces :: proc(text: string) -> (out: []string, err: mem.Allocator_Error) 
 	return pieces[:], nil
 }
 
-// entry_matches is `node_is_selected` (`from < 0`) or `trans_is_selected`: tags first, then every piece in some
+// entry_matches is `node_is_selected` (`from == NO_END`) or `trans_is_selected`: tags first, then every piece in some
 // description line or some own tag. Substrings never look at an edge's end nodes.
 @(private = "file")
 entry_matches :: proc(
@@ -251,13 +259,13 @@ entry_matches :: proc(
 }
 
 // edge_kinda_has_tag is `trans_kinda_has_tag` (src/search.js:284-289): the own tags, or both end nodes' tags. With
-// `from < 0` (a node) only the own tags count, `node_has_tag`.
+// `from == NO_END` (a node) only the own tags count, `node_has_tag`.
 @(private = "file")
 edge_kinda_has_tag :: proc(idx: ^Search_Index, tags: []Tag_Id, from, to: int, t: Tag_Id) -> bool {
 	if has_tag(tags, t) {
 		return true
 	}
-	return from >= 0 && has_tag(idx.nodes[from].tags, t) && has_tag(idx.nodes[to].tags, t)
+	return from != NO_END && has_tag(idx.nodes[from].tags, t) && has_tag(idx.nodes[to].tags, t)
 }
 
 @(private = "file")
@@ -267,7 +275,8 @@ has_tag :: proc(tags: []Tag_Id, t: Tag_Id) -> bool {
 }
 
 // lower_text is JS `toLowerCase` approximated per rune with `unicode.to_lower` (the simple mapping) over UTF-8:
-// it differs from JS only in the context-sensitive and multi-rune cases (final Σ → σ, not ς; İ → i, not i̇).
+// it differs from JS only in the context-sensitive and multi-rune cases (final Σ → σ, not ς; İ → i, not i̇)
+// and wherever the Unicode versions of `core:unicode` and the JS engine differ.
 // Invalid UTF-8 bytes are kept as they are. One allocation of exactly the result's size.
 @(private)
 lower_text :: proc(
