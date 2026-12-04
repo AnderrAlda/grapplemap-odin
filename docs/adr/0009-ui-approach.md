@@ -69,8 +69,15 @@ What the pinned toolchain offers, checked in the sources:
       phase 3 meaning, "back".
    
    **The `/` that opens the search is consumed in the frame it is typed**: the routing step takes it before the field
-   gets that frame's runes, so a query never starts with `/`. `poll_actions` gives way to this routing step; the
-   routing is pure and tested (no binding fires while the field is focused, the aliases, the camera gating).
+   gets that frame's runes, so a query never starts with `/`; runes queued after it in the same frame go to the
+   newly focused field, so no keystroke is lost. `poll_actions` gives way to this routing step; the routing is pure
+   and tested (no binding fires while the field is focused, the aliases, the camera gating).
+
+   **Gaining and losing focus.** The field **gains** focus with Ctrl+F, a typed `/` or a click on it (Ctrl+F and `/`
+   open the panel and switch to Search first). It **loses** focus, keeping its query, with Esc; when it navigates
+   (Enter, or a click on a result: the panel then switches to Position); when the tab changes; when the panel
+   collapses; and on a click anywhere outside it. A field that is not visible is never focused, so after a search
+   the phase 3/4 keys work again without an extra Esc.
 4. **Bindings are physical US-layout key codes; `/` and `?` are typed-character aliases.** `BINDINGS` holds
    `KeyboardKey` values. `/` (Focus_Search) and `?` (Toggle_Help) are recognised as **runes** from `GetCharPressed`
    in the routing step, outside `BINDINGS`, so they work on any layout (Spanish: `/` = Shift+7, `?` = Shift+'; a
@@ -78,9 +85,16 @@ What the pinned toolchain offers, checked in the sources:
    common layouts. The help overlay lists each alias next to its key.
 5. **`Binding` gets a modifier set** `bit_set[Modifier]` with `Modifier :: enum {Shift, Ctrl, Alt}`, in place of
    `shift: bool`. A binding fires when its key is pressed and the held modifiers (left or right) **equal** its set,
-   which generalises today's exact Shift match (`input.odin:45`). Consequence for the phase 3/4 keys: Ctrl or Alt
-   plus one of them (Ctrl+N, Alt+M) no longer fires it; Tab and Shift+Tab are unchanged. **With Alt held the arrow
-   keys never orbit**: Alt+← and Alt+→ are history, Alt+↑ and Alt+↓ do nothing.
+   which generalises today's exact Shift match (`input.odin:45`: Shift+N does not fire N today either). The key →
+   action table of phases 3/4 does not change; what changes is how a binding is compared. Consequence for the phase
+   3/4 keys: Ctrl or Alt plus one of them (Ctrl+N, Alt+M, Ctrl+Tab) no longer fires it; Tab and Shift+Tab without
+   Ctrl/Alt are unchanged. Exact matching is what keeps Ctrl+V (paste) from also firing V (`Toggle_Style`) and keeps
+   AltGr characters from firing letters: AltGr is reported as Right Alt on X11 and as Ctrl+Right Alt on Windows, so
+   AltGr+L (`ł`) matches no binding, and its rune still reaches a focused field through `GetCharPressed`. No binding
+   uses Ctrl+Alt.
+   - **Camera keys**: **with Alt held the arrow keys never orbit**: Alt+← and Alt+→ are history, Alt+↑ and Alt+↓
+     do nothing. Otherwise the camera keys (arrows, Home/End) and R keep ignoring modifiers, as today
+     (`poll_camera_keys` reads `IsKeyDown` / `IsKeyPressed` alone).
 6. **Viewer actions and shell actions are separate.** `History_Back` / `History_Forward` change `Viewer` state (the
    history lives in the viewer) and go through `viewer_apply`. `Toggle_Panel`, `Focus_Search`, `Camera_Preset_*` and
    `Toggle_Help` are not `Viewer` state: the routing step hands them to the panel, the camera or the HUD. Two
@@ -90,11 +104,13 @@ What the pinned toolchain offers, checked in the sources:
    - a second enum for the shell actions, with `BINDINGS` holding either.
    
    Either way `ACTION_NAMES` and `ACTION_HINTS` stay `[Action]string` (or one table per enum), so a new action without
-   a name or a hint does not compile, and `test_every_action_bound_once` keeps covering every action.
+   a name or a hint does not compile. `test_every_action_bound_once` is not edited: with one enum it covers every
+   action as it is; with the split, a new sibling test covers the shell enum the same way.
 7. **The text field has no selection, no IME and no undo.** It edits UTF-8 at a cursor: insert, Backspace/Delete,
    ←/→, Home/End, Ctrl+Backspace (one word), Ctrl+V (the shell passes the clipboard in). Input arrives as a
-   `Text_Input` (runes and edit keys) that the shell fills once per frame. A rune outside the font atlas is drawn as
-   the fallback glyph; matching uses the real rune.
+   `Text_Input` (runes and edit keys) that the shell fills once per frame. A paste drops control characters and line
+   breaks (the field is one line). A rune outside the font atlas is drawn as the fallback glyph; matching uses the
+   real rune.
 8. **Search lives in `core`** (`src/core/search.odin`, TDD): graph logic with rules ported from the original's
    `search.js`, no raylib, reused by the editor (phase 6) and the web (phase 7). Its `Search_Index` is built once after
    `load_graph`, in its own allocator, and is owned by the shell; search runs again only when the query changes.
@@ -103,11 +119,19 @@ What the pinned toolchain offers, checked in the sources:
    `WALK_MAX_STEPS = 4` steps, and **jumps** (same state as `viewer_init`) when it is farther or unreachable. A walk
    ignores `loop` and arrives on its own; a single step played with Enter still loops and arrives only with N. History
    back/forward **jump**, never walk. Esc keeps its phase 3 meaning ("back") and does not touch the history.
+   - A **transition target** goes to its start node first (a walk within the limit, or a jump); on arrival it is
+     selected and played as Enter plays it. The transition itself does not count towards the 4 steps. A transition
+     that starts at the current node just plays.
+   - **N during a walk** arrives at the end of the **current** step (`path[i]` of the playback, not `path[0]` as
+     `viewer.odin:152` does today with its single step) and drops the rest of the walk. With one step this is the
+     phase 3 behaviour.
+   - **Navigating during a walk or a step** completes the current step at once (as N does), pushes that arrival to
+     the history and starts the new navigation from there.
 10. **Final keymap.** Owners: **viewer** = `viewer_apply`; **shell** = routed to the panel, camera or HUD;
     **camera** = `poll_camera_keys` / `CAMERA_RESET_KEY`; **field** = the focused search field. "Gated" = does nothing
     (or types) while the field is focused. Every new key was checked against `BINDINGS` and `CAMERA_KEYS` in
-    `src/ui/input.odin`: none collides (F, P, the digits and F1 are unbound today, and Alt+←/→ are not arrows
-    without modifiers).
+    `src/ui/input.odin`: none collides. F, P, the digits and F1 are unbound today; Alt+←/→ share the arrow keys
+    with the camera, and decision 5 resolves it (with Alt held the arrows don't orbit).
 
     | Key | Action | Phase | Owner | While the field is focused |
     |---|---|---|---|---|
@@ -139,6 +163,9 @@ What the pinned toolchain offers, checked in the sources:
     | Ctrl+Backspace | delete a word | 5 | field | field only |
     | Ctrl+V | paste | 5 | field | field only |
 
+    While the help overlay is open, Esc, F1 and a typed `?` close it and are consumed (decision 3.1): Esc does not
+    also go "back".
+
     Mouse (unchanged from phases 3/4 unless marked 5):
 
     | Input | Effect | Phase |
@@ -147,6 +174,9 @@ What the pinned toolchain offers, checked in the sources:
     | Wheel over the scene | zoom | 3 |
     | Click on a bar button, drag on the slider | as the matching key; scrub | 3 |
     | Click / double click on an option row | select / play (rows move to the Position tab) | 3, 5 |
+    | Click on a tab (Search / Position / History) | switch tab (the field loses focus) | 5 |
+    | Click on the search field / outside it | focus / unfocus the field (decision 3) | 5 |
+    | Wheel over a panel list | scroll the list | 5 |
     | Hover / click on a search result | preview / `viewer_goto` | 5 |
     | Click on a chip's `×`, a refinement's `+` / `−` | remove chip; add include / exclude chip | 5 |
     | Click on a History entry or its ←/→ | jump | 5 |
