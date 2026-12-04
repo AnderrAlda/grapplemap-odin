@@ -88,8 +88,11 @@ The interfaces are illustrative, not a final API: each issue's plan fixes the na
   in the routing step, outside `BINDINGS`. Key codes are US-layout physical keys: on a Spanish layout, `/` is Shift+7
   and `?` is Shift+', so a `.SLASH` binding would never fire there. Characters work on any layout.
   - The help overlay lists the aliases next to the keys.
-- `test_every_action_bound_once` (`src/ui/input_test.odin`) stays as it is. A new test checks that no two bindings
-  share key + modifiers.
+- `test_every_action_bound_once` (`src/ui/input_test.odin`) stays as it is.
+- **One expected test edit** (item 4, covered by approving its plan): replacing `shift: bool` with a modifier set breaks
+  `test_bindings_unique` and `test_action_for`, which read `.shift` and call `action_for(key, bool)`. Item 4 adapts them
+  mechanically (shift → modifiers) and keeps every assertion. `test_bindings_unique` then compares key + modifiers;
+  no duplicate test is added.
 - `ACTION_NAMES` gets an entry for each new action (`CtrlF`, `AltLeft`, `AltRight`, `P`, `1`–`5`, `F1`), as `--actions`
   needs. `ACTION_HINTS` (`src/ui/hud.odin`) gets one too: both are `[Action]string`, so the compiler requires it.
 - **Viewer actions and shell actions are separate.** `Toggle_Panel`, `Focus_Search`, `Camera_Preset_*` and `Toggle_Help`
@@ -340,8 +343,9 @@ Order: {1, 2, 3} → 4 → 5 → 6 → 7 → {8, 9} → 10.
 - **Escalations in this phase**:
   - ADR 0009 (plan, item 1);
   - a CI workflow edit, only if the smoke additions need one;
-  - any change to an existing test, e.g. `test_every_action_bound_once`. The keymap above is designed so that none is
-    needed;
+  - the one expected test edit: item 4 adapts `test_bindings_unique` and `test_action_for` from `shift` to modifiers,
+    keeping every assertion. Any other change to an existing test (e.g. `test_every_action_bound_once`) is an
+    escalation of its own;
   - any change to the bindings of phases 3 and 4 beyond adding modifiers.
 
 ## End-to-end verification
@@ -360,7 +364,8 @@ Order: {1, 2, 3} → 4 → 5 → 6 → 7 → {8, 9} → 10.
    - `ui`:
      - text field editing, including multi-byte runes;
      - focus routing (no binding fires while focused);
-     - every `Action` bound exactly once (the existing test, unchanged), and no two bindings sharing key + modifiers;
+     - every `Action` bound exactly once (`test_every_action_bound_once`, unchanged), and no two bindings sharing
+       key + modifiers (`test_bindings_unique`, adapted to modifiers);
      - the typed `/` and `?` aliases, and camera keys gated while focused;
      - `viewer_goto`: walk, jump, transition target, interruption, automatic arrival despite `loop`, N mid-walk;
      - preview restore;
