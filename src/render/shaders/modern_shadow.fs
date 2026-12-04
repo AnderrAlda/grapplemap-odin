@@ -9,13 +9,13 @@ in vec3 vWorld; // a front face of the proxy box: the ray's entry
 
 uniform mat4 mvp;
 uniform vec3 shadowRay; // unit, from the light into the scene (−light_rig_shadow_dir)
-uniform float hitEps; // shadow_hit_eps: HIT_EPS, or a fraction of a shadow map texel with the relaxed march
+uniform float hitEps; // shadow_hit_eps: SHADOW_HIT_TEXELS shadow map texels, at least HIT_EPS
 
 void main() {
     vec2 span = rayBox(vWorld, shadowRay);
     float t = max(span.x, 0.0);
     bool hit = false;
-    float omega = marchOmega; // march_sdf, its CPU mirror
+    float omega = MARCH_OMEGA; // march_sdf, its CPU mirror
     float prevD = 0.0;
     float stepLen = 0.0;
     for (int i = 0; i < MAX_STEPS; i++) {

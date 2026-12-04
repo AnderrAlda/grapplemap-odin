@@ -6,7 +6,6 @@
 uniform int player;
 uniform vec3 boxMin; // the player's proxy box (sdf_player_bounds, grown by proxy_aa_margin in the body pass with aa)
 uniform vec3 boxMax;
-uniform float marchOmega; // march_settings: 1 = plain sphere tracing, MARCH_OMEGA = the relaxed march (#264, PR 3)
 
 vec4 primTexel(int slot, int k) {
     return sdfTexel(player * SDF_PRIMS_PER_PLAYER + slot, k);
@@ -202,8 +201,9 @@ vec3 sceneNormal(vec3 p) {
     return normalize(k.xyy * d.x + k.yyx * d.y + k.yxy * d.z + k.xxx * d.w);
 }
 
-// march_rejects of modern.odin: with marchOmega > 1, a point inside the body or whose safe sphere does not overlap the
-// previous one along the ray is rejected, and the march takes the plain step from the previous point instead.
+// march_rejects of modern.odin: with omega > 1 (MARCH_OMEGA until the first rejection), a point inside the body or
+// whose safe sphere does not overlap the previous one along the ray is rejected, and the march takes the plain step
+// from the previous point instead.
 bool marchRejects(float d, float prevD, float stepLen, float omega) {
     return omega > 1.0 && (d < 0.0 || (d + prevD) * SLAB_STEP_SCALE < stepLen);
 }

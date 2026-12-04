@@ -440,8 +440,9 @@ test_normal_reach_covers_tetrahedron :: proc(t: ^testing.T) {
 
 // MARCH_RAYS rays per player and pose for the relaxed march test, from MARCH_EYE_DIST (m) beyond the proxy box's
 // centre toward random points of the box. MARCH_MAX_MISMATCH: at most this fraction of rays may hit with one march and
-// miss with the other (a grazing ray that only one converges on within MAX_STEPS; 4 of 3584 at MARCH_OMEGA 1.15); MARCH_T_TOLERANCE (m): when both
-// hit, the hits are this close (one within HIT_EPS of the surface each, along a ray that is not grazing).
+// miss with the other (a grazing ray that only one converges on within MAX_STEPS; 4 of 3584 at MARCH_OMEGA 1.15);
+// MARCH_T_TOLERANCE (m): when both hit, the hits are this close (one within HIT_EPS of the surface each, along a ray
+// that is not grazing).
 @(private = "file")
 MARCH_RAYS :: 64
 @(private = "file")
@@ -453,8 +454,8 @@ MARCH_T_TOLERANCE :: 0.01
 
 @(test)
 test_march_relaxed_matches_plain :: proc(t: ^testing.T) {
-	// The over-relaxed march (#264, PR 3, block B) finds the same hits as the plain one, a little apart, in fewer
-	// steps; with omega = 1 it is the plain march.
+	// The over-relaxed march (#264, PR 3, block B; the shaders' march) finds the same hits as the plain one, a little
+	// apart, in fewer steps. With omega = 1 (the shaders' march after its first rejection) it is the plain march.
 	defer free_all(context.temp_allocator)
 	state := rand.create(CULL_SEED)
 	context.random_generator = rand.default_random_generator(&state)

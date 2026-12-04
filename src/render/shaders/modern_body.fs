@@ -18,7 +18,6 @@ uniform vec3 rimDir;
 uniform vec4 lightStrength; // key, fill, rim, ambient (Theme)
 uniform int aa; // 1 = alpha-to-coverage edges (window with MSAA), 0 = every miss discarded (offscreen; ADR 0008 d8)
 uniform float pixelScale; // pixel footprint per metre (pixel_footprint_scale), times t along the ray
-uniform float hitFootprint; // march_settings: 0 = hit at HIT_EPS; relaxed, a fraction of the pixel footprint
 uniform int ghost; // 1 = pass 5: this player is the ghost, its alpha is ghost_alpha (blended, no alpha-to-coverage)
 
 out vec4 fragColor;
@@ -33,7 +32,7 @@ void main() {
     float closest = SDF_FAR; // smallest d / pixel footprint along the ray, and where (aa_coverage)
     float tClosest = t;
     vec3 base; // the nearest primitive's colour at the last evaluated point: the hit's, on a hit
-    float omega = marchOmega; // march_sdf, its CPU mirror (plus the AA bookkeeping)
+    float omega = MARCH_OMEGA; // march_sdf, its CPU mirror (plus the AA bookkeeping)
     float prevD = 0.0;
     float stepLen = 0.0;
     for (int i = 0; i < MAX_STEPS; i++) {
@@ -44,7 +43,7 @@ void main() {
             omega = 1.0;
             continue;
         }
-        if (d < max(HIT_EPS, hitFootprint * t * pixelScale)) { // march_hit_eps
+        if (d < max(HIT_EPS, HIT_FOOTPRINT * t * pixelScale)) { // march_hit_eps
             hit = true;
             break;
         }

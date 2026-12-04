@@ -236,9 +236,10 @@ test_structural_literals_skip_only_structural :: proc(t: ^testing.T) {
 	testing.expect(t, is_structural_literal("2"))
 	testing.expect(t, !is_structural_literal("3")) // SDF_TEXEL_COLOR_TAG, SDF_TEXEL_POINTS, SDF_GROUP_COUNT stay grepped
 	testing.expect(t, !is_structural_literal("27"))
-	// The only float defines the grep skips today are RIM_POWER and the tatami's 1 m × 2 m tile (#237); any other
-	// float must stay grepped.
-	escaping := [?]string{"RIM_POWER", "TATAMI_TILE_W", "TATAMI_TILE_L"}
+	// The only float defines the grep skips today are RIM_POWER, the tatami's 1 m × 2 m tile (#237) and the relaxed
+	// march's HIT_FOOTPRINT (a quarter footprint, #264; test_march_thresholds checks the body shader reads it); any
+	// other float must stay grepped.
+	escaping := [?]string{"RIM_POWER", "TATAMI_TILE_W", "TATAMI_TILE_L", "HIT_FOOTPRINT"}
 	buf: [64]u8
 	skipped_floats := 0
 	for d in MODERN_GLSL_DEFINES {
@@ -704,24 +705,17 @@ test_march_rejects :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_march_settings :: proc(t: ^testing.T) {
-	// Off (the default): the plain march, so the image does not change. On: over-relaxed, footprint hit threshold.
-	off := march_settings(false)
-	testing.expect_value(t, off.omega, 1)
-	testing.expect_value(t, off.hit_footprint, 0)
-	on := march_settings(true)
-	testing.expect_value(t, on.omega, MARCH_OMEGA)
-	testing.expect_value(t, on.hit_footprint, HIT_FOOTPRINT)
+test_march_thresholds :: proc(t: ^testing.T) {
 	testing.expect(t, MARCH_OMEGA > 1 && MARCH_OMEGA < 2) // over-relaxation that still converges (Keinert et al.)
-	// march_hit_eps: HIT_EPS when off, at any distance; when on, never below HIT_EPS, and a fraction of the pixel
-	// footprint far away.
+	// march_hit_eps: never below HIT_EPS (near the eye), a fraction of the pixel footprint far away.
 	scale := pixel_footprint_scale(VIEWER_FOV, 1080)
-	testing.expect_value(t, march_hit_eps(10, scale, off.hit_footprint), HIT_EPS)
-	testing.expect_value(t, march_hit_eps(1e-3, scale, on.hit_footprint), HIT_EPS)
-	testing.expect_value(t, march_hit_eps(10, scale, on.hit_footprint), HIT_FOOTPRINT * 10 * scale)
-	// shadow_hit_eps: HIT_EPS when off; on, a fraction of the shadow map texel (never below HIT_EPS).
-	testing.expect_value(t, shadow_hit_eps(0.01, false), HIT_EPS)
-	testing.expect_value(t, shadow_hit_eps(0.01, true), SHADOW_HIT_TEXELS * 0.01)
-	testing.expect_value(t, shadow_hit_eps(1e-5, true), HIT_EPS)
-	testing.expect(t, !MARCH_RELAXED_DEFAULT) // the viewer and --image keep the plain march
+	testing.expect_value(t, march_hit_eps(1e-3, scale), HIT_EPS)
+	testing.expect_value(t, march_hit_eps(10, scale), HIT_FOOTPRINT * 10 * scale)
+	// shadow_hit_eps: a fraction of the shadow map texel, never below HIT_EPS.
+	testing.expect_value(t, shadow_hit_eps(0.01), SHADOW_HIT_TEXELS * 0.01)
+	testing.expect_value(t, shadow_hit_eps(1e-5), HIT_EPS)
+	// The shaders read the constants by name, in code (HIT_FOOTPRINT, 0.25, escapes the literal grep).
+	testing.expect(t, glsl_uses(MODERN_BODY_FS, "HIT_FOOTPRINT"))
+	testing.expect(t, glsl_uses(MODERN_BODY_FS, "MARCH_OMEGA"))
+	testing.expect(t, glsl_uses(MODERN_SHADOW_FS, "MARCH_OMEGA"))
 }
