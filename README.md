@@ -4,7 +4,7 @@ A modern viewer (and, later, editor) for graphs of grappling positions, reimplem
 [Odin](https://odin-lang.org) with raylib. Based on the data and ideas of
 [GrappleMap](https://github.com/Eelis/GrappleMap) by Eelis (public domain).
 
-> Status: Phase 3 (viewer). Browse the position graph, play transitions and save images. See [docs/](docs/) and the GitHub issues.
+> Status: Phase 4 (modern look). Browse the position graph, play transitions and save images, with a modern SDF-raymarched renderer (default) or the reference one. See [docs/](docs/) and the GitHub issues.
 
 ## Requirements
 
@@ -27,6 +27,7 @@ The original GrappleMap lives in `reference/GrappleMap` as a pinned, read-only s
 ./build.sh smoke        # the viewer on the real database under Xvfb (needs the submodule)
 ./build.sh test-golden  # golden images (--update to regenerate, explicit only)
 ./build.sh bench        # benchmarks
+./build.sh bench-render # per-frame render time of t337, reference vs modern (needs a display and the submodule)
 ./build.sh check        # odin check with -vet -strict-style -warnings-as-errors
 ./build.sh fmt          # format;  fmt-check: verify only
 ./build.sh ci           # everything CI runs, locally
@@ -37,8 +38,10 @@ The original GrappleMap lives in `reference/GrappleMap` as a pinned, read-only s
 
 `./build.sh run` opens the viewer on `reference/GrappleMap/GrappleMap.txt` (or `--load <file>`; `--show p96` or `--show t337` starts
 there). Keys: `Tab`/`Shift+Tab` choose a transition · `Enter` play · `N` arrive at the end · `Esc` back · `Space` pause ·
-`[`/`]` speed · `L` loop · `M` mirror · `S` swap players; camera: drag, wheel, arrows, `Home`/`End`, `R` reset. The HUD bar and the
-transition list do the same with the mouse. `grapplemap --image p96 out.png` writes a position's image without opening a window.
+`[`/`]` speed · `L` loop · `M` mirror · `S` swap players · `V` modern/reference renderer · `T` theme (Night → Day → Classic) · `G` ghost (none → player 0 → player 1); camera: drag, wheel, arrows, `Home`/`End`, `R` reset. The HUD bar and the
+transition list do the same with the mouse. `grapplemap --image p96 out.png [--style modern|reference]` writes a position's image without opening a window (`--style` also picks the viewer's renderer; `modern` is the viewer's default). `V`, `T` and `G` need the modern renderer; if it fails to start the viewer falls back to the reference one with a warning.
+
+Screenshots (reference vs modern, the three themes, the ghost): [docs/screenshots/phase-4/](docs/screenshots/phase-4/).
 
 Windows: `build.bat` offers a subset (setup, check, fmt, debug, release, run, test, ci); the rest needs `build.sh` (WSL/Git Bash).
 

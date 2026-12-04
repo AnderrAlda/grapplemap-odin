@@ -7,9 +7,9 @@ What exists or is decided today. Pieces that arrive later are marked with their 
 
 | Package | Role | Phase |
 |---|---|---|
-| `src` (`main`) | entry point: `App_State`, args, tracking allocator (`src/main.odin`); window and viewer loop (`src/viewer_app.odin`) | viewer (phase 3) |
+| `src` (`main`) | entry point: `App_State`, args, tracking allocator (`src/main.odin`); window and viewer loop (`src/viewer_app.odin`) | viewer (phase 3, modern look phase 4) |
 | `src/core` | data model, `GrappleMap.txt` parser, graph, transforms, interpolation, playback. No raylib, no file system: parsers take `[]byte`/`string` (`src/core/CLAUDE.md`) | 2 |
-| `src/render` | draws `core` structures read-only, never mutates them (`src/render/CLAUDE.md`) | 3 |
+| `src/render` | draws `core` structures read-only, never mutates them: the reference path and the modern SDF path ([Render paths](#render-paths); `src/render/CLAUDE.md`) | 3, 4 |
 | `src/ui` | viewer logic (`Viewer`: transitions, playback, arrive/back, mirror/swap), key bindings and camera controls as data, hand-drawn HUD (widgets, bar, caption, transition list) and the bundled font; logic separated from drawing (`src/ui/CLAUDE.md`) | 3+ |
 | `src/editor` | editing of our own graph (own JSON format, [ADR 0005](adr/0005-json-format.md)), commands with undo/redo (`src/editor/CLAUDE.md`) | 6 |
 
@@ -37,7 +37,7 @@ GrappleMap.txt (bytes) ──► parser ──► graph (arena) ──► transf
    (`docs/original.md` §2). Stored in an arena with indices instead of pointers.
 4. **Transforms and interpolation** (phase 2): `mirror`, `swap_players`, reorientations, canonical orientation,
    `between`, playback frames (`docs/original.md` §5, §6). Computed in `f64` ([ADR 0003](adr/0003-numeric-precision.md)).
-5. **Render** (phase 3): converts the positions of the current frame to `f32` when uploading them to raylib.
+5. **Render** (phase 3; modern path phase 4): converts the positions of the current frame to `f32` when uploading them to raylib.
    The original's axes are used as-is, with no swap or flip ([ADR 0004](adr/0004-axes-and-units.md)); how the
    body is drawn is [ADR 0006](adr/0006-body-rendering.md).
 6. **Viewer** (phase 3): `main` (`src/viewer_app.odin`) owns the window and the frame loop; per frame it feeds the
@@ -46,6 +46,40 @@ GrappleMap.txt (bytes) ──► parser ──► graph (arena) ──► transf
    `render.modern_draw_scene` (default; V toggles) or `render.draw_scene` (reference, and the fallback if the modern path fails to init) draws it, and `ui.hud_draw` draws the HUD on top. `ui` holds the logic (no drawing); `render` never knows the viewer.
    Debug builds only: `--actions M,S,Tab` replays `ui.ACTION_NAMES` on frame 1 through `viewer_apply`, and
    `--screenshot <file>` saves the last frame (`rl.LoadImageFromScreen`); both produce `docs/screenshots/` and are rejected in release builds.
+
+## Render paths
+
+Two paths draw the same `core` frame; the viewer defaults to the modern one (`V` toggles, `--style` picks) and falls back to the
+reference one if the modern one fails to start ([ADR 0008](adr/0008-modern-render-path.md)).
+
+- **Reference** (`reference.odin`, `mesh.odin`, `shaders/reference.{vs,fs}`): the original's triangle mesh and fixed lighting
+  ([ADR 0006](adr/0006-body-rendering.md)). Used by `render_image` and the golden images; `--image` uses it by default.
+- **Modern** (`modern.odin`, `sdf.odin`, `ao.odin`, `shadow.odin`, `theme.odin`, `light_rig.odin`, `shaders/modern_*`): the body as an
+  SDF raymarched in a fragment shader; primitives built on the CPU in `f64` (`sdf.odin`) and packed in a data texture. Per frame, up to 5 passes:
+  1. background gradient;
+  2. shadow map (the same SDF, marched from the key light);
+  3. tatami mat (shadow lookup + analytic AO);
+  4. bodies (proxy box per player, back faces only, writing `gl_FragDepth`; key + fill + rim light following the camera,
+     alpha-to-coverage edges);
+  5. ghost player, alpha-blended last (`G`).
+  Cost control: the **limb cull** skips the limb primitives that cannot change the distance at the evaluated point (exact, in the SDF and the AO) and
+  the march is **over-relaxed** (`MARCH_OMEGA`) with a one-pass normal and hit colour (#268, #270).
+- **Hot reload** (debug builds only, `hot_reload.odin`): shader files are watched and relinked without restarting; both builds embed the shaders with `#load` (debug falls back to those copies if the files are missing);
+  release builds compile none of the reload code.
+
+### Render performance
+
+`./build.sh bench-render` (`bench/render`): `t337` at 1920×1080 with MSAA 4× in its own framebuffer, p95 per frame on Ander's machine (M3).
+Target: ≤ 16.6 ms (60 fps).
+
+| Step | PR | Modern p95 |
+|---|---|---|
+| Comparable bench with per-pass GPU times | #265 | 36.44 ms |
+| Exact limb cull in the SDF and the AO | #268 | 20.72 ms |
+| One-pass normal and hit colour, over-relaxed march | #270 | 18.09 ms |
+
+The target is **not met**. #264 was closed at 18.09 ms by Ander's decision; the remaining work is tracked in #271. Why here and not in
+ADR 0008: the numbers keep changing, the ADR records decisions.
 
 ## Memory strategy
 
@@ -68,6 +102,7 @@ GrappleMap.txt (bytes) ──► parser ──► graph (arena) ──► transf
 | Oracle self-check | the dumper over `tools/oracle/dump/testdata/` | `./build.sh oracle --test` (Docker) |
 | Golden images | `tests/golden_runner/` renders the 9 cases of its golden set in the pinned Mesa image (`tools/golden`) and compares the decoded pixels, exactly, with `tests/golden/*.png` | `./build.sh test-golden [--update]` (Docker; the CI `golden` job) |
 | Viewer smoke | the debug build runs the viewer on the real DB under Xvfb: `--show t337 --frames 120` (a step that plays), `--show p96 --frames 30` (a position at rest), `--style reference --show p96 --frames 120` (the reference path), `--frames 20` (default DB) and `--image p96 <png> --style modern` (non-empty file); the viewer runs use the modern path and few frames because llvmpipe takes ~0.4 s/frame in CI (#236); each must exit 0 (3 = leak or bad free, from the tracking allocator; the binary is `-debug` without ASan/LSan because loading the real DB under ASan takes minutes, #229; ASan stays in `./build.sh test`) | `./build.sh smoke` (needs the submodule, not part of `ci`; the CI `build` job, ubuntu + debug) |
+| Render bench | `bench/render`: `t337` at 1920×1080 MSAA 4×, p50/p95 per frame and GPU time per pass, reference vs modern, against 16.6 ms ([Render performance](#render-performance)) | `./build.sh bench-render` (needs a display and the submodule, not part of `ci`) |
 | Hook tests | `tests/hooks/*.test.sh` | `./build.sh test` |
 
 - The **oracle** is the original GrappleMap, pinned and built in Docker; it is the source of truth
