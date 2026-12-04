@@ -59,7 +59,8 @@ action_for :: proc(key: rl.KeyboardKey, mods: bit_set[Modifier]) -> (a: Action, 
 }
 
 // poll_actions appends the actions whose key was pressed this frame with exactly its modifiers held (not
-// unit-tested: calls raylib). Interim: the shell moves to `route` (`focus.odin`) in the next PR of #280.
+// unit-tested: calls raylib).
+// TODO(#280): the wiring PR replaces it with `route` (`focus.odin`).
 poll_actions :: proc(out: ^[dynamic]Action) {
 	mods: bit_set[Modifier]
 	if rl.IsKeyDown(.LEFT_SHIFT) || rl.IsKeyDown(.RIGHT_SHIFT) {
@@ -92,7 +93,7 @@ CAMERA_KEYS := [Camera_Key]rl.KeyboardKey {
 CAMERA_RESET_KEY :: rl.KeyboardKey.R
 
 // poll_camera_keys is the held-key part of `Camera_Input` (raylib; not unit-tested). Drag and wheel are the shell's.
-// Interim like `poll_actions`: `route` replaces it.
+// TODO(#280): folded into the wiring PR's `gather_frame_input`, like `poll_actions`.
 poll_camera_keys :: proc() -> (keys: bit_set[Camera_Key], reset: bool) {
 	for k in Camera_Key {
 		if rl.IsKeyDown(CAMERA_KEYS[k]) {
