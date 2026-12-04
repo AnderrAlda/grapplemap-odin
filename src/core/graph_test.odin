@@ -10,7 +10,7 @@ import "core:testing"
 
 // gap_position: a non-degenerate position whose head-to-head squared distance grows with `d`. Values of `d` whose
 // squares differ by more than HEAD_PREFILTER_SQ never match each other.
-@(private = "file")
+@(private)
 gap_position :: proc(d: f64) -> (p: Position) {
 	for j in Joint {
 		k := f64(j)

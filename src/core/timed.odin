@@ -51,7 +51,7 @@ step_exit :: proc(g: ^Graph, r: Reoriented_Step) -> Reoriented_Node {
 }
 
 // step_ends is `from(s, g)`, `to(s, g)` for a `Reversible<SeqNum>` (src/locations.hpp:166-178).
-@(private = "file")
+@(private)
 step_ends :: proc(g: ^Graph, s: Step) -> (start, exit: Reoriented_Node) {
 	e := &g.edges[s.seq]
 	if s.reverse {
