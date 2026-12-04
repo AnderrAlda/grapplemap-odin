@@ -1,5 +1,6 @@
 package ui
 
+import "core:math"
 import "core:strings"
 import "core:unicode/utf8"
 import rl "vendor:raylib"
@@ -193,4 +194,216 @@ draw_slider :: proc(r: Rect, value: f64, enabled := true) {
 	fill.w *= v
 	rl.DrawRectangleRounded(to_rl(fill), 1, HUD_ROUND_SEGMENTS, HUD_FILL_COLOR)
 	rl.DrawCircleV({r.x + r.w * v, cy}, HUD_KNOB_RADIUS, HUD_KNOB_COLOR)
+}
+
+// Phase 5 widgets (ADR 0009 d1/d2): chip, virtual list, tabs, panel frame. Pure `*_layout`/`*_update`, `draw_*` apart.
+
+WIDGET_CHIP_HEIGHT :: 22
+WIDGET_CHIP_CLOSE_WIDTH :: 18
+WIDGET_CHIP_INCLUDE_COLOR :: rl.Color{52, 96, 160, 245}
+WIDGET_CHIP_EXCLUDE_COLOR :: rl.Color{150, 60, 64, 245}
+// The `×` is drawn as two lines and the minus is ASCII: the font atlas holds printable ASCII, not U+00D7 or U+2212.
+WIDGET_CHIP_CROSS_HALF :: 4
+WIDGET_CHIP_CROSS_THICK :: 1.5
+WIDGET_CHIP_EXCLUDE_PREFIX :: "-"
+WIDGET_LIST_WHEEL_ROWS :: 3
+WIDGET_TAB_ACTIVE_COLOR :: rl.Color{64, 130, 220, 245}
+WIDGET_PANEL_BORDER_COLOR :: rl.Color{72, 80, 102, 255}
+WIDGET_PANEL_BORDER :: 1
+
+Chip_Kind :: enum {
+	Include,
+	Exclude,
+}
+
+// Chip_Layout: the whole chip and its `×` hit area (the right end of `rect`).
+Chip_Layout :: struct {
+	rect, close: Rect,
+}
+
+// chip_text is the label as drawn: exclude chips read `-tag`. Allocated with `allocator` for `.Exclude`.
+chip_text :: proc(label: string, kind: Chip_Kind, allocator := context.temp_allocator) -> string {
+	if kind == .Exclude {
+		return strings.concatenate({WIDGET_CHIP_EXCLUDE_PREFIX, label}, allocator)
+	}
+	return label
+}
+
+// chip_layout places a chip with its top-left at (x, y): padding, the label (`width` measures it), the `×`.
+chip_layout :: proc(
+	label: string,
+	kind: Chip_Kind,
+	x, y: f32,
+	width: proc(s: string, data: rawptr) -> f32,
+	data: rawptr,
+) -> Chip_Layout {
+	w := HUD_TEXT_PADDING + width(chip_text(label, kind), data) + WIDGET_CHIP_CLOSE_WIDTH
+	return {
+		rect = {x, y, w, WIDGET_CHIP_HEIGHT},
+		close = {x + w - WIDGET_CHIP_CLOSE_WIDTH, y, WIDGET_CHIP_CLOSE_WIDTH, WIDGET_CHIP_HEIGHT},
+	}
+}
+
+// chip_update is true on the frame the mouse is pressed on the `×`.
+chip_update :: proc(l: Chip_Layout, m: Mouse_State) -> (close_clicked: bool) {
+	return m.pressed && rect_contains(l.close, m.pos)
+}
+
+draw_chip :: proc(font: rl.Font, l: Chip_Layout, label: string, kind: Chip_Kind, m: Mouse_State) {
+	color := WIDGET_CHIP_INCLUDE_COLOR if kind == .Include else WIDGET_CHIP_EXCLUDE_COLOR
+	rl.DrawRectangleRounded(to_rl(l.rect), 1, HUD_ROUND_SEGMENTS, color)
+	text := l.rect
+	text.w -= WIDGET_CHIP_CLOSE_WIDTH - HUD_TEXT_PADDING // draw_text_fit pads both sides
+	draw_text_fit(font, chip_text(label, kind), text, HUD_TEXT_COLOR)
+	cross := HUD_TEXT_COLOR if rect_contains(l.close, m.pos) else HUD_TEXT_DISABLED_COLOR
+	c := rl.Vector2{l.close.x + l.close.w / 2, l.close.y + l.close.h / 2}
+	d: f32 = WIDGET_CHIP_CROSS_HALF
+	rl.DrawLineEx(c - {d, d}, c + {d, d}, WIDGET_CHIP_CROSS_THICK, cross)
+	rl.DrawLineEx(c + {-d, d}, c + {d, -d}, WIDGET_CHIP_CROSS_THICK, cross)
+}
+
+// List_State: a virtual list of fixed-height rows. `scroll` is in pixels from the top; `selected`/`hovered` are row
+// indices (`hovered` = -1 when the mouse is not over a row). The click fields implement the double click.
+List_State :: struct {
+	scroll:      f32,
+	selected:    int,
+	hovered:     int,
+	click_armed: bool,
+	click_row:   int,
+	click_time:  f64,
+}
+
+list_max_scroll :: proc(rows: int, row_h: f32, view: Rect) -> f32 {
+	return max(f32(rows) * row_h - view.h, 0)
+}
+
+// list_visible_range is the half-open row range [first, end) that intersects `view`: only those are drawn.
+list_visible_range :: proc(s: List_State, rows: int, row_h: f32, view: Rect) -> (first, end: int) {
+	if rows <= 0 || row_h <= 0 || view.h <= 0 {
+		return 0, 0
+	}
+	scroll := clamp(s.scroll, 0, list_max_scroll(rows, row_h, view))
+	first = min(int(scroll / row_h), rows)
+	end = min(int(math.ceil((scroll + view.h) / row_h)), rows)
+	return
+}
+
+// list_row_at is the row under `p`, or -1.
+list_row_at :: proc(s: List_State, rows: int, row_h: f32, view: Rect, p: [2]f32) -> int {
+	if row_h <= 0 || !rect_contains(view, p) {
+		return -1
+	}
+	row := int((p.y - view.y + s.scroll) / row_h)
+	return row if row < rows else -1
+}
+
+// list_update: the wheel (over the list) scrolls `WIDGET_LIST_WHEEL_ROWS` rows per notch; a press on a row selects it
+// (`clicked`) and a second press on the same row within `HUD_DOUBLE_CLICK_SECONDS` is a double click. -1 = none.
+list_update :: proc(
+	s: ^List_State,
+	rows: int,
+	row_h: f32,
+	view: Rect,
+	m: Mouse_State,
+	wheel: f32,
+	now: f64,
+) -> (
+	clicked, double_clicked: int,
+) {
+	clicked, double_clicked = -1, -1
+	if wheel != 0 && rect_contains(view, m.pos) {
+		s.scroll -= wheel * WIDGET_LIST_WHEEL_ROWS * row_h
+	}
+	s.scroll = clamp(s.scroll, 0, list_max_scroll(rows, row_h, view))
+	s.hovered = list_row_at(s^, rows, row_h, view, m.pos)
+	if m.pressed && s.hovered >= 0 {
+		row := s.hovered
+		s.selected, clicked = row, row
+		if s.click_armed && row == s.click_row && now - s.click_time <= HUD_DOUBLE_CLICK_SECONDS {
+			double_clicked = row
+			s.click_armed = false
+		} else {
+			s.click_armed, s.click_row, s.click_time = true, row, now
+		}
+	}
+	return
+}
+
+// list_scroll_to scrolls the least needed to show row `index` whole (↑/↓ keep the selection visible).
+list_scroll_to :: proc(s: ^List_State, index, rows: int, row_h: f32, view: Rect) {
+	top := f32(index) * row_h
+	if top < s.scroll {
+		s.scroll = top
+	} else if top + row_h > s.scroll + view.h {
+		s.scroll = top + row_h - view.h
+	}
+	s.scroll = clamp(s.scroll, 0, list_max_scroll(rows, row_h, view))
+}
+
+// draw_list draws the background, then only the visible rows (selected/hovered highlighted), each through `row`.
+draw_list :: proc(
+	s: List_State,
+	rows: int,
+	row_h: f32,
+	view: Rect,
+	row: proc(i: int, r: Rect, data: rawptr),
+	data: rawptr,
+) {
+	rl.DrawRectangleRec(to_rl(view), HUD_PANEL_COLOR)
+	rl.BeginScissorMode(i32(view.x), i32(view.y), i32(view.w), i32(view.h))
+	defer rl.EndScissorMode()
+	first, end := list_visible_range(s, rows, row_h, view)
+	for i in first ..< end {
+		r := Rect{view.x, view.y + f32(i) * row_h - s.scroll, view.w, row_h}
+		if i == s.selected {
+			rl.DrawRectangleRec(to_rl(r), HUD_ROW_SELECTED_COLOR)
+		} else if i == s.hovered {
+			rl.DrawRectangleRec(to_rl(r), HUD_ROW_HOVER_COLOR)
+		}
+		row(i, r, data)
+	}
+}
+
+// tabs_layout splits `r` into `n` tabs of equal width that cover it edge to edge (temp allocator).
+tabs_layout :: proc(r: Rect, n: int, allocator := context.temp_allocator) -> []Rect {
+	out := make([]Rect, max(n, 0), allocator)
+	for &t, i in out {
+		x0 := r.x + r.w * f32(i) / f32(n)
+		x1 := r.x + r.w * f32(i + 1) / f32(n)
+		t = {x0, r.y, x1 - x0, r.h}
+	}
+	return out
+}
+
+// tabs_update is the tab pressed this frame, or -1.
+tabs_update :: proc(tabs: []Rect, m: Mouse_State) -> (clicked: int) {
+	if m.pressed {
+		for t, i in tabs {
+			if rect_contains(t, m.pos) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+draw_tabs :: proc(font: rl.Font, tabs: []Rect, labels: []string, active: int, m: Mouse_State) {
+	for t, i in tabs {
+		color := HUD_BUTTON_COLOR
+		if i == active {
+			color = WIDGET_TAB_ACTIVE_COLOR
+		} else if rect_contains(t, m.pos) {
+			color = HUD_BUTTON_HOVER_COLOR
+		}
+		rl.DrawRectangleRec(to_rl(t), color)
+		if i < len(labels) {
+			draw_text_fit(font, labels[i], t, HUD_TEXT_COLOR)
+		}
+	}
+}
+
+// draw_panel_frame: the panel background and its border (the layout inside is the panel's, #281).
+draw_panel_frame :: proc(r: Rect) {
+	rl.DrawRectangleRec(to_rl(r), HUD_PANEL_COLOR)
+	rl.DrawRectangleLinesEx(to_rl(r), WIDGET_PANEL_BORDER, WIDGET_PANEL_BORDER_COLOR)
 }
