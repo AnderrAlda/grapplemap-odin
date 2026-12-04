@@ -67,9 +67,22 @@ save_screenshot :: proc(path: string) -> bool {
 	return true
 }
 
-// GATHER_KEYS are the non-binding keys `gather_frame_input` reports: the search field's (ADR 0009 d3.2).
+// GATHER_KEYS are the search field's keys (ADR 0009 d3.2), reported besides the `BINDINGS` keys whether or not a
+// binding uses them, so the field keeps Enter, Esc and the rest if the bindings change (`add` skips repeats).
 @(private = "file", rodata)
-GATHER_KEYS := []rl.KeyboardKey{.UP, .DOWN, .LEFT, .RIGHT, .HOME, .END, .BACKSPACE, .DELETE, .V}
+GATHER_KEYS := []rl.KeyboardKey {
+	.ENTER,
+	.ESCAPE,
+	.UP,
+	.DOWN,
+	.LEFT,
+	.RIGHT,
+	.HOME,
+	.END,
+	.BACKSPACE,
+	.DELETE,
+	.V,
+}
 
 // gather_frame_input reads one frame of keyboard input for `ui.route` (raylib; not unit-tested). Modifiers are left
 // or right; the presses all carry the modifiers held this frame. The field's arrows, Backspace and Delete also report
@@ -156,7 +169,8 @@ shell_apply :: proc(a: ui.Action) {
 }
 
 // run_viewer opens the window and runs the viewer on `g` starting at `start`. Per frame: keys → `ui.route` →
-// `viewer_apply` or `shell_apply`, camera input → `camera_apply`, `viewer_update` → `camera_follow` → `draw_scene`. Returns the exit code.
+// `viewer_apply` or `shell_apply`, camera input → `camera_apply`, `viewer_update` → `camera_follow` → `draw_scene`.
+// Returns the exit code.
 @(private)
 run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) -> int {
 	v: ui.Viewer // by pointer only: `playing.path` borrows `v.path`
@@ -203,7 +217,8 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 	cam := render.viewer_camera(shown)
 	focus: ui.Focus
 
-	// `--actions` (debug builds): replayed on frame 1 through `ui.route` and the same dispatch as the keys.
+	// `--actions` (debug builds): replayed on the first frame (`frame == 0`) through `ui.route` and the same dispatch
+	// as the keys.
 	scripted, _ := ui.actions_from_names(state.actions)
 	defer delete(scripted)
 
@@ -217,6 +232,9 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		}
 		routed := ui.route(focus, keys, false)
 		focus = routed.focus
+		// TODO(#282): keep `help_open` once the overlay is drawn. Until then an invisible "open" help would swallow
+		// the next Esc (ADR 0009 d3.1), so F1 and `?` stay harmless no-ops and Esc always goes back.
+		focus.help_open = false
 		for a in routed.actions {
 			if ui.action_is_shell(a) {
 				shell_apply(a)
