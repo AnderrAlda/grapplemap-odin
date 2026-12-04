@@ -124,3 +124,4 @@ ADR 0008: the numbers keep changing, the ADR records decisions.
 - [0006](adr/0006-body-rendering.md) Body rendering technique.
 - [0007](adr/0007-timed-playback.md) Timed playback, chaser and interactive camera.
 - [0008](adr/0008-modern-render-path.md) Modern render path.
+- [0009](adr/0009-ui-approach.md) UI approach, focus model and final keymap.
