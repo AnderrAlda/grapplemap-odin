@@ -495,10 +495,12 @@ sdf_eval_culled :: proc(scene: Sdf_Scene, player: int, p: core.V3) -> (d: f64, c
 
 // NORMAL_TETRAHEDRON are the directions of the tetrahedron gradient's four samples (`sceneNormal`: k.xyy, k.yyx,
 // k.yxy, k.xxx with k = (1, −1)), each taken at p + NORMAL_EPS·dir.
+@(private)
 NORMAL_TETRAHEDRON :: [4]core.V3{{1, -1, -1}, {-1, -1, 1}, {-1, 1, -1}, {1, 1, 1}}
 
 // NORMAL_REACH (m) bounds how far a normal sample lies from p: |NORMAL_EPS·(±1, ±1, ±1)| = √3·NORMAL_EPS ≈ 1.73·
 // NORMAL_EPS, taken as 2·NORMAL_EPS so f32 rounding in the shader cannot push a sample's real gap below the bound.
+@(private)
 NORMAL_REACH :: 2 * NORMAL_EPS
 
 // sdf_eval_normal_samples is `sdf_eval` at the four samples of the normal (p + NORMAL_EPS·NORMAL_TETRAHEDRON[i]) in

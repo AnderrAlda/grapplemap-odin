@@ -696,7 +696,7 @@ test_march_rejects :: proc(t: ^testing.T) {
 	testing.expect(t, !march_rejects(0.05, 0.1, step, 1)) // plain march: never
 	testing.expect(t, !march_rejects(-0.01, 0.1, step, 1))
 	testing.expect(t, march_rejects(-0.001, 0.1, step, MARCH_OMEGA)) // overshot into the body
-	testing.expect(t, march_rejects(0, 0, 0, MARCH_OMEGA) == false) // the first step
+	testing.expect(t, !march_rejects(0, 0, 0, MARCH_OMEGA)) // the first step
 	testing.expect(t, !march_rejects(0.1, 0.1, step, MARCH_OMEGA)) // the spheres overlap
 	gap := 0.1 * (MARCH_OMEGA - 1) // (d + 0.1)·S < 0.1·S·ω ⇔ d < 0.1·(ω − 1)
 	testing.expect(t, march_rejects(gap * 0.9, 0.1, step, MARCH_OMEGA))

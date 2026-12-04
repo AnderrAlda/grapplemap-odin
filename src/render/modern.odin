@@ -219,12 +219,14 @@ RIM_POWER :: 3.0
 
 // The relaxed march (#264, PR 3, block B; off by default, `Modern_Renderer.relaxed`): it changes pixels, so it stays
 // off until Ander decides on the screenshots and the M3 numbers. MARCH_OMEGA over-relaxes each step (Keinert et al.
-// 2014, "Enhanced Sphere Tracing"): chosen with test_march_relaxed_matches_plain's rays (steps vs the plain march's
-// 39528: ω 1.1 → 35768, 1.15 → 35105, 1.2 → 35315, 1.3 → 37011, 1.5 → 39988; above, the rejections cost more than
-// the longer steps save: the steps are already SLAB_STEP_SCALE short and the poses' limbs close); HIT_FOOTPRINT is pass 4's hit threshold as a fraction of the
-// pixel footprint (a quarter: the AA coverage ramp of aa_coverage spans a whole one, so most of it stays);
-// SHADOW_HIT_TEXELS pass 2's, in shadow map texels (half a texel, well under SHADOW_BIAS for the texel sizes of
-// shadow_frustum). Both never go below HIT_EPS. GM_MARCH_RELAXED turns it on by default, for the screenshots only.
+// 2014, "Enhanced Sphere Tracing"), chosen with test_march_relaxed_matches_plain's rays (at the time, 39528 plain
+// steps; ω 1.1 → 35768, 1.15 → 35105, 1.2 → 35315, 1.3 → 37011, 1.5 → 39988: above, the rejections cost more than
+// the longer steps save, since the steps are already SLAB_STEP_SCALE short and the limbs close). HIT_FOOTPRINT is
+// pass 4's hit threshold as a fraction of the pixel footprint (a quarter: aa_coverage's ramp spans a whole one, so
+// most of it stays). SHADOW_HIT_TEXELS is pass 2's, in shadow map texels: half a texel is ≈ 2.5-4 mm for
+// shadow_frustum's usual 2.5-4 m extent at SHADOW_MAP_SIZE 512, under SHADOW_BIAS but not far from it, and along a
+// grazing light the hit moves ≈ hitEps / cos θ (it shifts shadow edges a little: the screenshots of the PR). Both never
+// go below HIT_EPS. GM_MARCH_RELAXED turns it on by default, for the screenshots only.
 @(private)
 MARCH_OMEGA :: 1.15
 @(private)

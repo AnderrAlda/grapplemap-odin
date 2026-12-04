@@ -401,21 +401,30 @@ test_sdf_normal_samples_exact :: proc(t: ^testing.T) {
 	)
 }
 
-// normal_cull_skips_some reports whether `sdf_eval_normal_samples` skips some limb at `q` (its rule, recomputed with
-// the final nearest distances, which only makes it skip less than the running ones).
+// normal_cull_skips_some reports whether `sdf_eval_normal_samples` skips some limb at `q`: its loop replayed (visit
+// order, running nearest distances of the four samples), counting the skips instead of computing distances.
 @(private = "file")
 normal_cull_skips_some :: proc(scene: Sdf_Scene, p: int, q: core.V3) -> bool {
 	scene := scene
-	farthest := -SDF_FAR
-	for dir in NORMAL_TETRAHEDRON {
-		nearest := SDF_FAR
-		for prim in scene.prims[p][:scene.count[p]] {
-			nearest = min(nearest, sdf_prim_dist(prim, q + dir * NORMAL_EPS))
-		}
-		farthest = max(farthest, nearest)
-	}
+	gaps: [Sdf_Limb]f64
+	first := Sdf_Limb(0)
 	for limb in Sdf_Limb {
-		if sdf_limb_gap(scene, p, limb, q) - NORMAL_REACH >= farthest + SMOOTH_K {return true}
+		gaps[limb] = sdf_limb_gap(scene, p, limb, q)
+		if gaps[limb] < gaps[first] {first = limb}
+	}
+	nearest := [4]f64{SDF_FAR, SDF_FAR, SDF_FAR, SDF_FAR}
+	for k in 0 ..< SDF_LIMBS {
+		limb := sdf_limb_visit(first, k)
+		if gaps[limb] - NORMAL_REACH >=
+		   max(nearest[0], nearest[1], nearest[2], nearest[3]) + SMOOTH_K {
+			return true
+		}
+		r := scene.limbs[limb]
+		for prim in scene.prims[p][r.first:min(r.end, scene.count[p])] {
+			for dir, s in NORMAL_TETRAHEDRON {
+				nearest[s] = min(nearest[s], sdf_prim_dist(prim, q + dir * NORMAL_EPS))
+			}
+		}
 	}
 	return false
 }
@@ -431,14 +440,14 @@ test_normal_reach_covers_tetrahedron :: proc(t: ^testing.T) {
 
 // MARCH_RAYS rays per player and pose for the relaxed march test, from MARCH_EYE_DIST (m) beyond the proxy box's
 // centre toward random points of the box. MARCH_MAX_MISMATCH: at most this fraction of rays may hit with one march and
-// miss with the other (a grazing ray that only one converges on within MAX_STEPS); MARCH_T_TOLERANCE (m): when both
+// miss with the other (a grazing ray that only one converges on within MAX_STEPS; 4 of 3584 at MARCH_OMEGA 1.15); MARCH_T_TOLERANCE (m): when both
 // hit, the hits are this close (one within HIT_EPS of the surface each, along a ray that is not grazing).
 @(private = "file")
 MARCH_RAYS :: 64
 @(private = "file")
 MARCH_EYE_DIST :: 3.0
 @(private = "file")
-MARCH_MAX_MISMATCH :: 0.01
+MARCH_MAX_MISMATCH :: 0.002
 @(private = "file")
 MARCH_T_TOLERANCE :: 0.01
 
@@ -470,6 +479,14 @@ test_march_relaxed_matches_plain :: proc(t: ^testing.T) {
 				if !in_box {continue}
 				start := max(t_enter, 0)
 				plain := march_sdf(scene, p, eye, dir, start, t_exit, 1, HIT_EPS)
+				reference := march_reference(scene, p, eye, dir, start, t_exit)
+				testing.expectf(
+					t,
+					plain == reference,
+					"omega 1: %v, the old loop: %v",
+					plain,
+					reference,
+				)
 				relaxed := march_sdf(scene, p, eye, dir, start, t_exit, MARCH_OMEGA, HIT_EPS)
 				rays += 1
 				steps_plain += plain.steps
@@ -499,5 +516,32 @@ test_march_relaxed_matches_plain :: proc(t: ^testing.T) {
 		steps_relaxed,
 		steps_plain,
 	)
-	log.infof("march steps over %d rays: plain %d, relaxed %d", rays, steps_plain, steps_relaxed)
+	log.infof(
+		"march steps over %d rays: plain %d, relaxed %d; hit with one only %d, hits > %v m apart %d",
+		rays,
+		steps_plain,
+		steps_relaxed,
+		mismatched,
+		MARCH_T_TOLERANCE,
+		far_apart,
+	)
+}
+
+// march_reference is the march before #264's PR 3 (`t += d·SLAB_STEP_SCALE`, a hit at d < HIT_EPS, out past
+// `t_exit`), written apart from `march_sdf`: with omega = 1 the two must agree exactly, steps included.
+@(private = "file")
+march_reference :: proc(
+	scene: Sdf_Scene,
+	p: int,
+	origin, dir: core.V3,
+	t, t_exit: f64,
+) -> March_Result {
+	t := t
+	for i in 0 ..< MAX_STEPS {
+		d := sdf_eval(scene, p, origin + dir * t)
+		if d < HIT_EPS {return {t, true, i + 1}}
+		t += d * SLAB_STEP_SCALE
+		if t > t_exit {return {t, false, i + 1}}
+	}
+	return {t, false, MAX_STEPS}
 }
