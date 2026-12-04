@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with: { submodules: true }
-      - uses: docker/setup-buildx-action@v3.11.1
+      - uses: docker/setup-buildx-action@v4.4.1
       # The pinned image's apt install (snapshot service) is slow: cache its layers between runs.
       - uses: docker/build-push-action@v6.18.0
         with:
