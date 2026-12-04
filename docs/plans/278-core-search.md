@@ -10,7 +10,7 @@ tests push it over, split: PR 1 index + `search`, PR 2 `refinements` + fidelity 
 - El índice vive en bloques del allocator del llamador, no en un `virtual.Arena` propio: un arena virtual no
   admite allocator inyectado (sin test de fallo de asignación) y `mem.Dynamic_Arena` ignora los fallos de `append`.
 - Los recuentos de fidelidad de `search` van en el PR 1 (prueban su código); el PR 2 añade `refinements` y su
-  recuento de fidelidad (código en el commit 02960b6).
+  recuento de fidelidad.
 
 ## Pasos
 1. **Read the original first** (CLAUDE.md: never assume the format): which tags a transition has in the JS DB

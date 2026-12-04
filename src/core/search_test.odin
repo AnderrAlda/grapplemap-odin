@@ -253,6 +253,84 @@ test_search_lower :: proc(t: ^testing.T) {
 }
 
 @(private = "file")
+expect_refinements :: proc(
+	t: ^testing.T,
+	idx: ^Search_Index,
+	q: Search_Query,
+	want: []Refinement,
+	loc := #caller_location,
+) {
+	nodes, steps, err := search(idx, q, context.temp_allocator)
+	if !testing.expectf(t, err == nil, "search: %v", err, loc = loc) {
+		return
+	}
+	got, rerr := refinements(idx, q, nodes, steps, context.temp_allocator)
+	testing.expectf(
+		t,
+		rerr == nil && slice.equal(got, want),
+		"refinements(%v) = %v, %v; want %v",
+		q,
+		got,
+		rerr,
+		want,
+		loc = loc,
+	)
+}
+
+@(test)
+test_search_refinements :: proc(t: ^testing.T) {
+	g, ok := fixture(t)
+	if !ok {
+		return
+	}
+	defer graph_destroy(&g)
+	idx, err := search_index_build(&g)
+	if !testing.expectf(t, err == nil, "build: %v", err) {
+		return
+	}
+	defer search_index_destroy(&idx)
+	guard, mount := tid(&idx, "guard"), tid(&idx, "mount")
+
+	expect_refinements(
+		t,
+		&idx,
+		{},
+		{
+			{tag = 0, keep_nodes = 2, drop_nodes = 1, keep_steps = 1, drop_steps = 2},
+			{tag = 1, keep_nodes = 2, drop_nodes = 1, keep_steps = 2, drop_steps = 1},
+			{tag = 2, keep_nodes = 1, drop_nodes = 2, keep_steps = 0, drop_steps = 3},
+			{tag = 3, keep_nodes = 1, drop_nodes = 2, keep_steps = 0, drop_steps = 3},
+			{tag = 4, keep_nodes = 0, drop_nodes = 3, keep_steps = 1, drop_steps = 2},
+			{tag = 5, keep_nodes = 1, drop_nodes = 2, keep_steps = 0, drop_steps = 3},
+		},
+	)
+	// `guard` is in the query; `mount` and `top` split neither the nodes {0, 2} nor the steps {0, 2}.
+	expect_refinements(
+		t,
+		&idx,
+		{include = {guard}},
+		{
+			{tag = 0, keep_nodes = 2, drop_nodes = 0, keep_steps = 1, drop_steps = 1},
+			{tag = 2, keep_nodes = 1, drop_nodes = 1, keep_steps = 0, drop_steps = 2},
+			{tag = 4, keep_nodes = 0, drop_nodes = 2, keep_steps = 1, drop_steps = 1},
+		},
+	)
+	// An excluded tag is not offered either (one dropdown with +/−).
+	expect_refinements(
+		t,
+		&idx,
+		{include = {guard}, exclude = {mount}},
+		{
+			{tag = 0, keep_nodes = 2, drop_nodes = 0, keep_steps = 1, drop_steps = 1},
+			{tag = 2, keep_nodes = 1, drop_nodes = 1, keep_steps = 0, drop_steps = 2},
+			{tag = 4, keep_nodes = 0, drop_nodes = 2, keep_steps = 1, drop_steps = 1},
+		},
+	)
+	// Nothing left to split: no refinement.
+	expect_refinements(t, &idx, {text = "nothing"}, {})
+}
+
+@(private = "file")
 Failing_Allocator :: struct {
 	backing: mem.Allocator,
 	fail_at: int,
@@ -283,7 +361,7 @@ failing_allocator_proc :: proc(
 	return f.backing.procedure(f.backing.data, mode, size, alignment, old_memory, old_size, loc)
 }
 
-// Every allocation of build and search is made to fail in turn: each failure returns Out_Of_Memory
+// Every allocation of build, search and refinements is made to fail in turn: each failure returns Out_Of_Memory
 // and leaks nothing; once no allocation fails, everything succeeds and destroy frees it all.
 @(test)
 test_search_allocation_failures :: proc(t: ^testing.T) {
@@ -310,7 +388,12 @@ test_search_allocation_failures :: proc(t: ^testing.T) {
 			nodes, steps: []int
 			nodes, steps, err = search(&idx, q, allocator)
 			if err == nil {
-				done = true
+				refs: []Refinement
+				refs, err = refinements(&idx, q, nodes, steps, allocator)
+				if err == nil {
+					done = true
+					delete(refs, allocator)
+				}
 				delete(nodes, allocator)
 				delete(steps, allocator)
 			} else {

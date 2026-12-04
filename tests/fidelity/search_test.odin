@@ -3,9 +3,9 @@ package fidelity
 import "app:core"
 import "core:testing"
 
-// `core.search` over the real DB. The expected counts (and first results) were computed outside Odin by a
+// `core.search` and `core.refinements` over the real DB. The expected counts (and first results) were computed outside Odin by a
 // throw-away Python script (in the PR body of #278) that reimplements the original's rules from src/search.js
-// (`node_is_selected`, `trans_is_selected`, `trans_kinda_has_tag`, `on_substrs`) over GrappleMap.txt; only the edge
+// (`node_is_selected`, `trans_is_selected`, `trans_kinda_has_tag`, `tag_refines`, `on_substrs`) over GrappleMap.txt; only the edge
 // ends came from `core.load_graph`, checked against the oracle in graph_test.odin (and spot-checked by the script
 // against graph.ndjson).
 
@@ -72,22 +72,7 @@ test_search_db :: proc(t: ^testing.T) {
 		},
 	}
 	for c in cases {
-		q := core.Search_Query {
-			text    = c.text,
-			include = make([]core.Tag_Id, len(c.include), context.temp_allocator),
-			exclude = make([]core.Tag_Id, len(c.exclude), context.temp_allocator),
-		}
-		known := true
-		for name, k in c.include {
-			id, found := core.tag_id(&idx, name)
-			known &&= testing.expectf(t, found, "tag %q", name)
-			q.include[k] = id
-		}
-		for name, k in c.exclude {
-			id, found := core.tag_id(&idx, name)
-			known &&= testing.expectf(t, found, "tag %q", name)
-			q.exclude[k] = id
-		}
+		q, known := make_query(t, &idx, c.text, c.include, c.exclude)
 		if !known {
 			continue
 		}
@@ -110,4 +95,91 @@ test_search_db :: proc(t: ^testing.T) {
 			testing.expectf(t, k < len(steps) && steps[k] == want, "%v: steps[%d]", c, k)
 		}
 	}
+}
+
+@(private = "file")
+Refinements_Case :: struct {
+	text:             string,
+	include, exclude: []string,
+	count:            int, // tags offered
+	first, last:      core.Refinement,
+}
+
+@(test)
+test_search_refinements_db :: proc(t: ^testing.T) {
+	g, ok := shared_graph(t)
+	if !ok {
+		return
+	}
+	idx, err := core.search_index_build(g)
+	if !testing.expectf(t, err == nil, "search_index_build: %v", err) {
+		return
+	}
+	defer core.search_index_destroy(&idx)
+
+	// Tags by id: 0 `50_50`, 5 `arm_triangle`, 156 `whizzer`, 158 `wrist_pin` (bytewise order of the 161 tags).
+	cases := []Refinements_Case {
+		{
+			include = {"side_control"},
+			count = 35,
+			first = {tag = 5, keep_nodes = 1, drop_nodes = 45, keep_steps = 1, drop_steps = 44},
+			last = {tag = 156, keep_nodes = 1, drop_nodes = 45, keep_steps = 0, drop_steps = 45},
+		},
+		{
+			text = "GUARD pass",
+			exclude = {"mount"},
+			count = 37,
+			first = {tag = 0, keep_nodes = 0, drop_nodes = 9, keep_steps = 2, drop_steps = 110},
+			last = {tag = 158, keep_nodes = 0, drop_nodes = 9, keep_steps = 1, drop_steps = 111},
+		},
+	}
+	for c in cases {
+		q, known := make_query(t, &idx, c.text, c.include, c.exclude)
+		if !known {
+			continue
+		}
+		nodes, steps, serr := core.search(&idx, q, context.temp_allocator)
+		if !testing.expectf(t, serr == nil, "search(%v): %v", c, serr) {
+			continue
+		}
+		refs, rerr := core.refinements(&idx, q, nodes, steps, context.temp_allocator)
+		if !testing.expectf(t, rerr == nil, "refinements(%v): %v", c, rerr) {
+			continue
+		}
+		if !testing.expectf(t, len(refs) == c.count, "%v: %d refinements", c, len(refs)) {
+			continue
+		}
+		testing.expectf(t, refs[0] == c.first, "%v: first %v", c, refs[0])
+		testing.expectf(t, refs[len(refs) - 1] == c.last, "%v: last %v", c, refs[len(refs) - 1])
+	}
+}
+
+// make_query resolves the tag names (in `context.temp_allocator`); every unknown name fails the test.
+@(private = "file")
+make_query :: proc(
+	t: ^testing.T,
+	idx: ^core.Search_Index,
+	text: string,
+	include, exclude: []string,
+) -> (
+	q: core.Search_Query,
+	known: bool,
+) {
+	q = {
+		text    = text,
+		include = make([]core.Tag_Id, len(include), context.temp_allocator),
+		exclude = make([]core.Tag_Id, len(exclude), context.temp_allocator),
+	}
+	known = true
+	for name, k in include {
+		id, found := core.tag_id(idx, name)
+		known = testing.expectf(t, found, "tag %q", name) && known
+		q.include[k] = id
+	}
+	for name, k in exclude {
+		id, found := core.tag_id(idx, name)
+		known = testing.expectf(t, found, "tag %q", name) && known
+		q.exclude[k] = id
+	}
+	return q, known
 }

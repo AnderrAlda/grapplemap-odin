@@ -63,6 +63,14 @@ Search_Query :: struct {
 	include, exclude: []Tag_Id,
 }
 
+// Refinement is `tag_refines` (src/search.js:330-350) for one tag over the current results: how many results have
+// it (`keep_*`, the original's `*_in`) and how many do not (`drop_*`, `*_out`).
+Refinement :: struct {
+	tag:                    Tag_Id,
+	keep_nodes, keep_steps: int,
+	drop_nodes, drop_steps: int,
+}
+
 // search_index_build builds the index of `g` in `allocator` (scratch in `context.temp_allocator`). On error nothing
 // is left allocated and a zero index is returned. Free with `search_index_destroy`.
 search_index_build :: proc(
@@ -204,6 +212,51 @@ search :: proc(
 		return nil, nil, steps_err
 	}
 	return nodes, steps, nil
+}
+
+// refinements is the tag dropdown of the original (`refinements`, src/search.js:495-520, with `tag_refines`): for
+// every tag in `tags` order that is neither in `q.include` nor in `q.exclude`, its counts over the results
+// `nodes`/`steps` of `q`, kept only when it splits the nodes or the steps. The original hides a tag only from the
+// dropdown of its own polarity; ours hides it from both, because the UI has one dropdown with +/− and adding the
+// opposite chip replaces the existing one. The slice is in `allocator`; scratch in `context.temp_allocator`.
+refinements :: proc(
+	idx: ^Search_Index,
+	q: Search_Query,
+	nodes, steps: []int,
+	allocator := context.allocator,
+) -> (
+	refs: []Refinement,
+	err: Error,
+) {
+	out := make([dynamic]Refinement, context.temp_allocator) or_return
+	for _, k in idx.tags {
+		t := Tag_Id(k)
+		if slice.contains(q.include, t) || slice.contains(q.exclude, t) {
+			continue
+		}
+		r := Refinement {
+			tag = t,
+		}
+		for n in nodes {
+			if has_tag(idx.nodes[n].tags, t) {
+				r.keep_nodes += 1
+			} else {
+				r.drop_nodes += 1
+			}
+		}
+		for s in steps {
+			e := &idx.edges[s]
+			if edge_kinda_has_tag(idx, e.tags, e.from, e.to, t) {
+				r.keep_steps += 1
+			} else {
+				r.drop_steps += 1
+			}
+		}
+		if (r.keep_nodes != 0 && r.drop_nodes != 0) || (r.keep_steps != 0 && r.drop_steps != 0) {
+			append(&out, r) or_return
+		}
+	}
+	return slice.clone(out[:], allocator) or_return, nil
 }
 
 // query_pieces is `on_substrs` (src/search.js:755-765): `text` split on ' ' and lower-cased, in
