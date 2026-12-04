@@ -227,22 +227,42 @@ hud_option_text :: proc(g: ^core.Graph, s: core.Step) -> string {
 	return fmt.tprintf("t%d  %s", s.seq, c)
 }
 
+// TODO(#282): the phase 5 keys are listed though their owners (#281-#284) are not wired yet; #282 shortens the
+// hint line and moves the full list to the help overlay.
 @(rodata)
 ACTION_HINTS := [Action]string {
-	.Next_Transition = "next",
-	.Prev_Transition = "prev",
-	.Play_Selected   = "play",
-	.Arrive          = "arrive",
-	.Back            = "back",
-	.Toggle_Play     = "pause",
-	.Speed_Down      = "slower",
-	.Speed_Up        = "faster",
-	.Toggle_Loop     = "loop",
-	.Toggle_Mirror   = "mirror",
-	.Toggle_Swap     = "swap",
-	.Toggle_Style    = "style",
-	.Cycle_Theme     = "theme",
-	.Cycle_Ghost     = "ghost",
+	.Next_Transition   = "next",
+	.Prev_Transition   = "prev",
+	.Play_Selected     = "play",
+	.Arrive            = "arrive",
+	.Back              = "back",
+	.Toggle_Play       = "pause",
+	.Speed_Down        = "slower",
+	.Speed_Up          = "faster",
+	.Toggle_Loop       = "loop",
+	.Toggle_Mirror     = "mirror",
+	.Toggle_Swap       = "swap",
+	.Toggle_Style      = "style",
+	.Cycle_Theme       = "theme",
+	.Cycle_Ghost       = "ghost",
+	.Toggle_Panel      = "panel",
+	.Focus_Search      = "search",
+	.History_Back      = "history back",
+	.History_Forward   = "history forward",
+	.Camera_Preset_N   = "view N",
+	.Camera_Preset_E   = "view E",
+	.Camera_Preset_S   = "view S",
+	.Camera_Preset_W   = "view W",
+	.Camera_Preset_Top = "view top",
+	.Toggle_Help       = "help",
+}
+
+// MODIFIER_LABELS prefix a binding's key in the hint line ("Ctrl+F").
+@(rodata)
+MODIFIER_LABELS := [Modifier]string {
+	.Shift = "Shift+",
+	.Ctrl  = "Ctrl+",
+	.Alt   = "Alt+",
 }
 
 // key_label names a bound key for the hint line.
@@ -274,6 +294,26 @@ key_label :: proc(k: rl.KeyboardKey) -> string {
 		return "T"
 	case .V:
 		return "V"
+	case .P:
+		return "P"
+	case .F:
+		return "F"
+	case .LEFT:
+		return "Left"
+	case .RIGHT:
+		return "Right"
+	case .ONE:
+		return "1"
+	case .TWO:
+		return "2"
+	case .THREE:
+		return "3"
+	case .FOUR:
+		return "4"
+	case .FIVE:
+		return "5"
+	case .F1:
+		return "F1"
 	}
 	return "?"
 }
@@ -291,8 +331,8 @@ hud_hints :: proc(modern_available: bool) -> string {
 			strings.write_string(&b, "   ")
 		}
 		first = false
-		if bind.shift {
-			strings.write_string(&b, "Shift+")
+		for m in bind.mods {
+			strings.write_string(&b, MODIFIER_LABELS[m])
 		}
 		strings.write_string(&b, key_label(bind.key))
 		strings.write_byte(&b, ' ')

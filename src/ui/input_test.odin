@@ -8,7 +8,7 @@ test_bindings_unique :: proc(t: ^testing.T) {
 		for b in BINDINGS[i + 1:] {
 			testing.expectf(
 				t,
-				!(a.key == b.key && a.shift == b.shift),
+				!(a.key == b.key && a.mods == b.mods),
 				"duplicate binding %v",
 				a.key,
 			)
@@ -18,22 +18,22 @@ test_bindings_unique :: proc(t: ^testing.T) {
 
 @(test)
 test_action_for :: proc(t: ^testing.T) {
-	a, ok := action_for(.TAB, false)
+	a, ok := action_for(.TAB, {})
 	testing.expect(t, ok && a == .Next_Transition)
-	a, ok = action_for(.TAB, true)
+	a, ok = action_for(.TAB, {.Shift})
 	testing.expect(t, ok && a == .Prev_Transition)
-	a, ok = action_for(.ESCAPE, false)
+	a, ok = action_for(.ESCAPE, {})
 	testing.expect(t, ok && a == .Back)
-	a, ok = action_for(.V, false)
+	a, ok = action_for(.V, {})
 	testing.expect(t, ok && a == .Toggle_Style)
-	a, ok = action_for(.T, false)
+	a, ok = action_for(.T, {})
 	testing.expect(t, ok && a == .Cycle_Theme)
-	a, ok = action_for(.G, false)
+	a, ok = action_for(.G, {})
 	testing.expect(t, ok && a == .Cycle_Ghost)
-	_, ok = action_for(.Q, false)
+	_, ok = action_for(.Q, {})
 	testing.expect(t, !ok)
 	for b in BINDINGS {
-		a, ok = action_for(b.key, b.shift)
+		a, ok = action_for(b.key, b.mods)
 		testing.expect(t, ok && a == b.action)
 	}
 }

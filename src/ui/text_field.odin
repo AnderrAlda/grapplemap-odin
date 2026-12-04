@@ -10,7 +10,9 @@ import rl "vendor:raylib"
 
 // A paste or a long typing run stops here, cut on a rune boundary.
 TEXT_FIELD_MAX_BYTES :: 256
+@(private = "file")
 LINE_SEPARATOR :: '\u2028'
+@(private = "file")
 PARAGRAPH_SEPARATOR :: '\u2029'
 WIDGET_FIELD_COLOR :: rl.Color{36, 41, 54, 245}
 WIDGET_FIELD_FOCUS_COLOR :: rl.Color{64, 130, 220, 255}

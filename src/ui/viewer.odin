@@ -27,6 +27,30 @@ Action :: enum u8 {
 	Toggle_Style,
 	Cycle_Theme,
 	Cycle_Ghost,
+	// Phase 5 (ADR 0009 d6/d10). The history ones change `Viewer` state; the rest are `SHELL_ACTIONS`.
+	Toggle_Panel,
+	Focus_Search,
+	History_Back,
+	History_Forward,
+	Camera_Preset_N,
+	Camera_Preset_E,
+	Camera_Preset_S,
+	Camera_Preset_W,
+	Camera_Preset_Top,
+	Toggle_Help,
+}
+
+// SHELL_ACTIONS are not `Viewer` state: the shell hands them to the panel, the camera or the help overlay
+// (`action_is_shell`, ADR 0009 d6). `viewer_apply` ignores them.
+SHELL_ACTIONS :: bit_set[Action] {
+	.Toggle_Panel,
+	.Focus_Search,
+	.Camera_Preset_N,
+	.Camera_Preset_E,
+	.Camera_Preset_S,
+	.Camera_Preset_W,
+	.Camera_Preset_Top,
+	.Toggle_Help,
 }
 
 // MODERN_ONLY_ACTIONS act only on the modern render path: without it (`modern_available` false) they do nothing and
@@ -193,6 +217,17 @@ viewer_apply :: proc(v: ^Viewer, g: ^core.Graph, a: Action) -> core.Error {
 		if v.modern_available {
 			v.ghost = enum_next(v.ghost)
 		}
+	case .History_Back, .History_Forward:
+	// Viewer state, but the history does not exist yet: wired in #283.
+	case .Toggle_Panel,
+	     .Focus_Search,
+	     .Camera_Preset_N,
+	     .Camera_Preset_E,
+	     .Camera_Preset_S,
+	     .Camera_Preset_W,
+	     .Camera_Preset_Top,
+	     .Toggle_Help:
+	// `SHELL_ACTIONS`: not `Viewer` state, the shell handles them.
 	}
 	return nil
 }
