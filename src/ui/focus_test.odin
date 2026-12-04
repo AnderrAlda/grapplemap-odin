@@ -225,3 +225,31 @@ test_route_scripted_like_keys :: proc(t: ^testing.T) {
 string_of :: proc(rs: []rune) -> string {
 	return utf8.runes_to_string(rs, context.temp_allocator)
 }
+
+@(test)
+test_route_scripted_focused :: proc(t: ^testing.T) {
+	// with the field focused a scripted action is gated like its key: N types nothing and fires nothing, Esc leaves
+	f := frame_of({})
+	f.scripted = {.Arrive}
+	only(t, route(FOCUSED, f, true), {})
+	f.scripted = {.Back}
+	r := route(FOCUSED, f, true)
+	only(t, r, {})
+	testing.expect(t, r.field_esc && !r.focus.field_focused)
+	f.scripted = {.Focus_Search}
+	only(t, route(FOCUSED, f, true), {.Focus_Search})
+}
+
+@(test)
+test_route_slash_frame_gates_presses :: proc(t: ^testing.T) {
+	// "/s" typed in one frame: the S press does not also swap, the s is the query's first letter
+	r := route(UNFOCUSED, frame_of({.S}, text = "/s"), true)
+	only(t, r, {.Focus_Search})
+	testing.expect(t, r.focus.field_focused)
+	testing.expect_value(t, string_of(r.text.runes), "s")
+	// a press that fires with focus still fires
+	r = route(UNFOCUSED, frame_of({.LEFT}, {.Alt}, text = "/"), true)
+	only(t, r, {.History_Back, .Focus_Search})
+	// without a field the `/` focuses nothing, so the presses fire as usual
+	only(t, route(UNFOCUSED, frame_of({.S}, text = "/s"), false), {.Toggle_Swap, .Focus_Search})
+}

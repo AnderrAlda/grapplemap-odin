@@ -110,6 +110,17 @@ Model: opus. Two PRs (the spec flags this item for the 400-line limit), both on 
   `actions_from_names` with the new names.
 - dispatch: a scripted `P` and a key P take the same path.
 
+## PR 3 — shell wiring (split from PR 2 by the size clause of "Riesgos")
+PR 2 (pure routing, bindings, actions) passed 400 lines with its tests alone (~610), so step 3 of PR 2 moved here.
+Branch `feat/ui-input-focus-wiring` (pushed; rebase on `main` after PR 2 merges), `changelog.d/280-ui-input-focus-3.md`:
+- `src/viewer_app.odin`: `gather_frame_input()` (modifiers left/right, `IsKeyPressed` over `BINDINGS` + the field's
+  keys with OS repeat for arrows/Backspace/Delete except with Alt, `GetCharPressed` loop, clipboard only on Ctrl+V,
+  camera keys) → `ui.route(focus, keys, false)` → per action `viewer_apply` or `shell_apply` (`ui.action_is_shell`);
+  `--actions` in `Frame_Input.scripted` on frame 0; camera input from `Routed`.
+- `shell_apply` with `TODO(#281)` (P), `TODO(#284)` (Ctrl+F / `/`), `TODO(#282)` (presets, help).
+- Remove `poll_actions`/`poll_camera_keys` and their `TODO(#280)` from `src/ui/input.odin`; `src/ui/CLAUDE.md`.
+- `./build.sh ci`, `./build.sh smoke`, skill `pr`.
+
 ## Ficheros a tocar
 PR 1: `src/ui/widgets.odin` (+ maybe `text_field.odin`), `src/ui/widgets_test.odin` (+ maybe
 `text_field_test.odin`), `src/ui/CLAUDE.md`, `changelog.d/280-ui-widgets.md`, this plan.
