@@ -3,11 +3,11 @@ package fidelity
 import "app:core"
 import "core:testing"
 
-// `core.search` and `core.refinements` over the real DB. The expected counts (and first results) were computed outside Odin by a
-// throw-away Python script (in the PR body of #278) that reimplements the original's rules from src/search.js
-// (`node_is_selected`, `trans_is_selected`, `trans_kinda_has_tag`, `tag_refines`, `on_substrs`) over GrappleMap.txt; only the edge
-// ends came from `core.load_graph`, checked against the oracle in graph_test.odin (and spot-checked by the script
-// against graph.ndjson).
+// `core.search` and `core.refinements` over the real DB. The expected counts (and first results) were computed
+// outside Odin by a throw-away Python script (in the PR bodies of #278: #288, #291) that reimplements the original's
+// rules from src/search.js (`node_is_selected`, `trans_is_selected`, `trans_kinda_has_tag`, `tag_refines`,
+// `on_substrs`) over GrappleMap.txt; only the edge ends came from `core.load_graph`, checked against the oracle in
+// graph_test.odin (and spot-checked by the script against graph.ndjson).
 
 @(private = "file")
 Search_Case :: struct {

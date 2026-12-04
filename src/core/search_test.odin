@@ -315,17 +315,32 @@ test_search_refinements :: proc(t: ^testing.T) {
 			{tag = 4, keep_nodes = 0, drop_nodes = 2, keep_steps = 1, drop_steps = 1},
 		},
 	)
-	// An excluded tag is not offered either (one dropdown with +/−).
-	expect_refinements(
-		t,
-		&idx,
-		{include = {guard}, exclude = {mount}},
-		{
-			{tag = 0, keep_nodes = 2, drop_nodes = 0, keep_steps = 1, drop_steps = 1},
-			{tag = 2, keep_nodes = 1, drop_nodes = 1, keep_steps = 0, drop_steps = 2},
-			{tag = 4, keep_nodes = 0, drop_nodes = 2, keep_steps = 1, drop_steps = 1},
-		},
-	)
+	// Query tags are filtered even when they would split: here `nodes`/`steps` are all results (not those of `q`),
+	// which `guard` and `mount` both split; every other tag keeps its counts from the empty query.
+	{
+		all_nodes, all_steps, serr := search(&idx, {}, context.temp_allocator)
+		if !testing.expectf(t, serr == nil, "search: %v", serr) {
+			return
+		}
+		q := Search_Query {
+			include = {guard},
+			exclude = {mount},
+		}
+		got, rerr := refinements(&idx, q, all_nodes, all_steps, context.temp_allocator)
+		want := []Refinement {
+			{tag = 0, keep_nodes = 2, drop_nodes = 1, keep_steps = 1, drop_steps = 2},
+			{tag = 2, keep_nodes = 1, drop_nodes = 2, keep_steps = 0, drop_steps = 3},
+			{tag = 4, keep_nodes = 0, drop_nodes = 3, keep_steps = 1, drop_steps = 2},
+			{tag = 5, keep_nodes = 1, drop_nodes = 2, keep_steps = 0, drop_steps = 3},
+		}
+		testing.expectf(
+			t,
+			rerr == nil && slice.equal(got, want),
+			"query tags offered: %v, %v",
+			got,
+			rerr,
+		)
+	}
 	// Nothing left to split: no refinement.
 	expect_refinements(t, &idx, {text = "nothing"}, {})
 }

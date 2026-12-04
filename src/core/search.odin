@@ -216,9 +216,11 @@ search :: proc(
 
 // refinements is the tag dropdown of the original (`refinements`, src/search.js:495-520, with `tag_refines`): for
 // every tag in `tags` order that is neither in `q.include` nor in `q.exclude`, its counts over the results
-// `nodes`/`steps` of `q`, kept only when it splits the nodes or the steps. The original hides a tag only from the
-// dropdown of its own polarity; ours hides it from both, because the UI has one dropdown with +/− and adding the
-// opposite chip replaces the existing one. The slice is in `allocator`; scratch in `context.temp_allocator`.
+// `nodes`/`steps` of `q`, kept only when it splits the nodes or the steps. A tag of the query never splits its own
+// results (every result has an included tag, none an excluded one), so, as in the original (`sst[b]`), no query tag
+// is offered; the filter matters only if `nodes`/`steps` are not the results of `q`. `nodes`/`steps` must be indices
+// returned by `search` on this `idx` (out of range: bounds-check panic). Cost O(tags × (nodes + steps)): call it when
+// the query changes, not every frame. The slice is in `allocator`; scratch in `context.temp_allocator`.
 refinements :: proc(
 	idx: ^Search_Index,
 	q: Search_Query,
