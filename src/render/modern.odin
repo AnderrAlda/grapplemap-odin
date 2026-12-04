@@ -75,6 +75,8 @@ Body_Uniform :: enum {
 	Ao_Min,
 	Ao_Max,
 	Ghost,
+	March_Omega,
+	Hit_Footprint,
 }
 
 @(private, rodata)
@@ -97,7 +99,13 @@ BODY_UNIFORM_NAMES := [Body_Uniform]cstring {
 	.Ao_Min           = UNIFORM_AO_MIN,
 	.Ao_Max           = UNIFORM_AO_MAX,
 	.Ghost            = "ghost",
+	.March_Omega      = UNIFORM_MARCH_OMEGA,
+	.Hit_Footprint    = "hitFootprint",
 }
+
+// The march's over-relaxation (modern_sdf.glsl: march_settings), in the body and shadow programs.
+@(private)
+UNIFORM_MARCH_OMEGA :: "marchOmega"
 
 // The data texture's sampler (modern_sdf_data.glsl), in the body, shadow and mat programs.
 @(private)
@@ -125,16 +133,20 @@ Shadow_Uniform :: enum {
 	Box_Min,
 	Box_Max,
 	Ray,
+	March_Omega,
+	Hit_Eps,
 }
 
 @(private, rodata)
 SHADOW_UNIFORM_NAMES := [Shadow_Uniform]cstring {
-	.Mvp     = "mvp",
-	.Data    = UNIFORM_SDF_DATA,
-	.Player  = "player",
-	.Box_Min = "boxMin",
-	.Box_Max = "boxMax",
-	.Ray     = "shadowRay",
+	.Mvp         = "mvp",
+	.Data        = UNIFORM_SDF_DATA,
+	.Player      = "player",
+	.Box_Min     = "boxMin",
+	.Box_Max     = "boxMax",
+	.Ray         = "shadowRay",
+	.March_Omega = UNIFORM_MARCH_OMEGA,
+	.Hit_Eps     = "hitEps",
 }
 
 // Mat_Uniform names modern_mat's uniforms; MAT_UNIFORM_NAMES are their GLSL names (test_modern_shader_names_match).
@@ -204,6 +216,100 @@ HIT_EPS :: 0.0005
 NORMAL_EPS :: 0.0005
 @(private)
 RIM_POWER :: 3.0
+
+// The relaxed march (#264, PR 3, block B; off by default, `Modern_Renderer.relaxed`): it changes pixels, so it stays
+// off until Ander decides on the screenshots and the M3 numbers. MARCH_OMEGA over-relaxes each step (Keinert et al.
+// 2014, "Enhanced Sphere Tracing"): chosen with test_march_relaxed_matches_plain's rays (steps vs the plain march's
+// 39528: ω 1.1 → 35768, 1.15 → 35105, 1.2 → 35315, 1.3 → 37011, 1.5 → 39988; above, the rejections cost more than
+// the longer steps save: the steps are already SLAB_STEP_SCALE short and the poses' limbs close); HIT_FOOTPRINT is pass 4's hit threshold as a fraction of the
+// pixel footprint (a quarter: the AA coverage ramp of aa_coverage spans a whole one, so most of it stays);
+// SHADOW_HIT_TEXELS pass 2's, in shadow map texels (half a texel, well under SHADOW_BIAS for the texel sizes of
+// shadow_frustum). Both never go below HIT_EPS. GM_MARCH_RELAXED turns it on by default, for the screenshots only.
+@(private)
+MARCH_OMEGA :: 1.15
+@(private)
+HIT_FOOTPRINT :: 0.25
+@(private)
+SHADOW_HIT_TEXELS :: 0.5
+@(private)
+MARCH_RELAXED_DEFAULT :: #config(GM_MARCH_RELAXED, false)
+
+// March_Settings are the march's uniforms: `omega` (1 = plain sphere tracing) and `hit_footprint` (0 = HIT_EPS only).
+@(private)
+March_Settings :: struct {
+	omega, hit_footprint: f64,
+}
+
+// march_settings is the plain march when `relaxed` is false (the image of #268, unchanged), else the relaxed one.
+@(private)
+march_settings :: proc(relaxed: bool) -> March_Settings {
+	return relaxed ? {MARCH_OMEGA, HIT_FOOTPRINT} : {1, 0}
+}
+
+// march_hit_eps is pass 4's hit threshold at `t` (modern_body.fs): `hit_footprint` pixel footprints, at least HIT_EPS.
+@(private)
+march_hit_eps :: proc(t, pixel_scale, hit_footprint: f64) -> f64 {
+	return max(HIT_EPS, hit_footprint * t * pixel_scale)
+}
+
+// shadow_hit_eps is pass 2's hit threshold (the uniform `hitEps` of modern_shadow.fs): HIT_EPS, or relaxed
+// SHADOW_HIT_TEXELS shadow map texels (`Shadow_Frustum.texel`), at least HIT_EPS.
+@(private)
+shadow_hit_eps :: proc(texel: f64, relaxed: bool) -> f64 {
+	return relaxed ? max(HIT_EPS, SHADOW_HIT_TEXELS * texel) : HIT_EPS
+}
+
+// march_rejects is the over-relaxed march's check (marchRejects in modern_sdf.glsl; Keinert et al.): with omega > 1 a
+// point is rejected, and the march goes back to the plain step from the previous point, when it is inside the body
+// (d < 0: the step overshot) or its safe sphere and the previous one do not overlap along the ray, so a surface may
+// lie between them. Never with omega = 1: the plain march.
+@(private)
+march_rejects :: proc(d, prev_d, step, omega: f64) -> bool {
+	return omega > 1 && (d < 0 || (d + prev_d) * SLAB_STEP_SCALE < step)
+}
+
+// March_Result: where the march stopped, whether it hit and how many distance evaluations it took.
+@(private)
+March_Result :: struct {
+	t:     f64,
+	hit:   bool,
+	steps: int,
+}
+
+// march_sdf is the CPU mirror of the shaders' march (modern_shadow.fs; modern_body.fs without the AA bookkeeping):
+// from `t` to `t_exit` along `origin + t·dir` over player `player`'s `sdf_eval`, a hit at d < `hit_eps`, each step
+// d·SLAB_STEP_SCALE·omega, a rejected point (march_rejects) replaced by the plain step from the previous one (omega
+// drops to 1 for the rest of the ray). Leaving the box ends the march only if the plain step would leave it too.
+@(private)
+march_sdf :: proc(
+	scene: Sdf_Scene,
+	player: int,
+	origin, dir: core.V3,
+	t, t_exit, omega, hit_eps: f64,
+) -> March_Result {
+	t, omega := t, omega
+	prev_d, step := 0.0, 0.0
+	for i in 0 ..< MAX_STEPS {
+		d := sdf_eval(scene, player, origin + dir * t)
+		if march_rejects(d, prev_d, step, omega) {
+			t += prev_d * SLAB_STEP_SCALE - step
+			step = prev_d * SLAB_STEP_SCALE
+			omega = 1
+			continue
+		}
+		if d < hit_eps {
+			return {t, true, i + 1}
+		}
+		t_prev := t
+		step = d * SLAB_STEP_SCALE * omega
+		prev_d = d
+		t += step
+		if t > t_exit && (omega <= 1 || t_prev + d * SLAB_STEP_SCALE > t_exit) {
+			return {t, false, i + 1}
+		}
+	}
+	return {t, false, MAX_STEPS}
+}
 
 // Ghost picks the player drawn translucent by pass 5 (ADR 0008 d10), by render slot: slot p is the body in
 // `theme.players[p]`'s colour (sdf_scene_build). An enum rather than `Maybe(int)`: the zero value is "no ghost" (the
@@ -302,6 +408,7 @@ MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"SDF_FAR", SDF_FAR, false},
 	{"HIT_EPS", HIT_EPS, false},
 	{"NORMAL_EPS", NORMAL_EPS, false},
+	{"NORMAL_REACH", NORMAL_REACH, false},
 	{"RIM_POWER", RIM_POWER, false},
 	{"CAMERA_NEAR", core.CAMERA_NEAR, false},
 	{"MAT_HALF_SIZE", MAT_HALF_SIZE, false},
@@ -405,6 +512,7 @@ Modern_Renderer :: struct {
 	proxy_vbo:       u32,
 	data_texture:    u32,
 	timing:          ^Pass_Timings, // nil (the default) = no GPU timer queries; set by the render bench only
+	relaxed:         bool, // the relaxed march (march_settings); MARCH_RELAXED_DEFAULT, set by the render bench
 	scene:           Sdf_Scene,
 	packed:          [SDF_PACK_FLOATS]f32,
 	proxy:           [PROXY_BOXES * PROXY_BOX_VERTICES][3]f32,
@@ -632,7 +740,9 @@ modern_link_program :: proc(
 // modern_init loads the GL procs this file calls, compiles the shaders (sources `#load`ed, define block built on
 // `allocator` and freed after compiling) and makes the data texture. On error everything made so far is released.
 modern_init :: proc(r: ^Modern_Renderer, allocator := context.allocator) -> Modern_Error {
-	r^ = {}
+	r^ = {
+		relaxed = MARCH_RELAXED_DEFAULT,
+	}
 	gl.load_up_to(GL_MAJOR, GL_MINOR, modern_set_proc_address)
 	procs := [?]rawptr {
 		rawptr(gl.impl_GenTextures),
@@ -1119,6 +1229,11 @@ modern_draw_scene :: proc(
 	rlgl.SetUniformMatrix(r.loc_shadow[.Mvp], to_raylib(frustum.view_proj))
 	rlgl.SetUniform(r.loc_shadow[.Data], &data_unit, c.int(rl.ShaderUniformDataType.INT), 1)
 	rlgl.SetUniform(r.loc_shadow[.Ray], &ray, c.int(rl.ShaderUniformDataType.VEC3), 1)
+	march := march_settings(r.relaxed)
+	omega := f32(march.omega)
+	shadow_eps := f32(shadow_hit_eps(frustum.texel, r.relaxed))
+	rlgl.SetUniform(r.loc_shadow[.March_Omega], &omega, c.int(rl.ShaderUniformDataType.FLOAT), 1)
+	rlgl.SetUniform(r.loc_shadow[.Hit_Eps], &shadow_eps, c.int(rl.ShaderUniformDataType.FLOAT), 1)
 	gl.BindVertexArray(r.proxy_vao)
 	for box, p in casters {
 		lo, hi := v3_to_f32(box.min), v3_to_f32(box.max)
@@ -1210,6 +1325,14 @@ modern_draw_scene :: proc(
 	rlgl.SetUniform(r.loc_body[.Ao_Max], &ao_max, c.int(rl.ShaderUniformDataType.VEC3), 1)
 	rlgl.SetUniform(r.loc_body[.Aa], &aa_on, c.int(rl.ShaderUniformDataType.INT), 1)
 	rlgl.SetUniform(r.loc_body[.Pixel_Scale], &scale, c.int(rl.ShaderUniformDataType.FLOAT), 1)
+	footprint := f32(march.hit_footprint)
+	rlgl.SetUniform(r.loc_body[.March_Omega], &omega, c.int(rl.ShaderUniformDataType.FLOAT), 1)
+	rlgl.SetUniform(
+		r.loc_body[.Hit_Footprint],
+		&footprint,
+		c.int(rl.ShaderUniformDataType.FLOAT),
+		1,
+	)
 	for e in vec3s {
 		v := v3_to_f32(e.v)
 		rlgl.SetUniform(r.loc_body[e.u], &v, c.int(rl.ShaderUniformDataType.VEC3), 1)

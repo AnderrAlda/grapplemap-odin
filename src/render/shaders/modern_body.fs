@@ -18,6 +18,7 @@ uniform vec3 rimDir;
 uniform vec4 lightStrength; // key, fill, rim, ambient (Theme)
 uniform int aa; // 1 = alpha-to-coverage edges (window with MSAA), 0 = every miss discarded (offscreen; ADR 0008 d8)
 uniform float pixelScale; // pixel footprint per metre (pixel_footprint_scale), times t along the ray
+uniform float hitFootprint; // march_settings: 0 = hit at HIT_EPS; relaxed, a fraction of the pixel footprint
 uniform int ghost; // 1 = pass 5: this player is the ghost, its alpha is ghost_alpha (blended, no alpha-to-coverage)
 
 out vec4 fragColor;
@@ -31,9 +32,19 @@ void main() {
     bool hit = false;
     float closest = SDF_FAR; // smallest d / pixel footprint along the ray, and where (aa_coverage)
     float tClosest = t;
+    vec3 base; // the nearest primitive's colour at the last evaluated point: the hit's, on a hit
+    float omega = marchOmega; // march_sdf, its CPU mirror (plus the AA bookkeeping)
+    float prevD = 0.0;
+    float stepLen = 0.0;
     for (int i = 0; i < MAX_STEPS; i++) {
-        float d = sceneDist(eye + rd * t);
-        if (d < HIT_EPS) {
+        float d = sceneDist(eye + rd * t, base);
+        if (marchRejects(d, prevD, stepLen, omega)) {
+            t += prevD * SLAB_STEP_SCALE - stepLen;
+            stepLen = prevD * SLAB_STEP_SCALE;
+            omega = 1.0;
+            continue;
+        }
+        if (d < max(HIT_EPS, hitFootprint * t * pixelScale)) { // march_hit_eps
             hit = true;
             break;
         }
@@ -42,8 +53,11 @@ void main() {
             closest = ratio;
             tClosest = t;
         }
-        t += d * SLAB_STEP_SCALE;
-        if (t > span.y) break;
+        float tPrev = t;
+        stepLen = d * SLAB_STEP_SCALE * omega;
+        prevD = d;
+        t += stepLen;
+        if (t > span.y && (omega <= 1.0 || tPrev + d * SLAB_STEP_SCALE > span.y)) break;
     }
     // ADR 0008 d4 (no convergence = miss) and d8: offscreen has no coverage, so a near miss is a miss; with aa, a miss
     // within one footprint is drawn at its closest point with alpha 1 − closest (aa_coverage).
@@ -52,11 +66,10 @@ void main() {
         if (aa == 0 || closest >= 1.0) discard;
         alpha = 1.0 - max(closest, 0.0);
         t = tClosest;
+        sceneDist(eye + rd * t, base); // the colour at the closest point, not the last step's
     }
 
     vec3 p = eye + rd * t;
-    vec3 base;
-    sceneDist(p, base);
     vec3 n = sceneNormal(p);
     // The shadow darkens the key only: fill, rim and ambient are not the shadow's light.
     float key = lightStrength.x * max(dot(n, keyDir), 0.0) * shadowFactor(p, n, keyDir);

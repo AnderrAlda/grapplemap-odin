@@ -372,7 +372,7 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 	)
 	for name in SHADOW_UNIFORM_NAMES {
 		found := false
-		for decl in ([]string{"vec3", "mat4", "int", "sampler2D"}) {
+		for decl in ([]string{"float", "vec3", "mat4", "int", "sampler2D"}) {
 			want := strings.concatenate(
 				{"uniform ", decl, " ", string(name), ";"},
 				context.temp_allocator,
@@ -686,4 +686,42 @@ test_ghost_glsl :: proc(t: ^testing.T) {
 		testing.expectf(t, glsl_uses(MODERN_BODY_FS, name), "modern_body.fs ignores %s", name)
 	}
 	testing.expect_value(t, BODY_UNIFORM_NAMES[.Ghost], cstring("ghost"))
+}
+
+@(test)
+test_march_rejects :: proc(t: ^testing.T) {
+	// march_rejects (#264, PR 3): only with omega > 1, and then when the point is inside (d < 0) or its safe sphere
+	// and the previous one leave a gap along the ray.
+	step := 0.1 * SLAB_STEP_SCALE * MARCH_OMEGA // the relaxed step taken from a point at d = 0.1
+	testing.expect(t, !march_rejects(0.05, 0.1, step, 1)) // plain march: never
+	testing.expect(t, !march_rejects(-0.01, 0.1, step, 1))
+	testing.expect(t, march_rejects(-0.001, 0.1, step, MARCH_OMEGA)) // overshot into the body
+	testing.expect(t, march_rejects(0, 0, 0, MARCH_OMEGA) == false) // the first step
+	testing.expect(t, !march_rejects(0.1, 0.1, step, MARCH_OMEGA)) // the spheres overlap
+	gap := 0.1 * (MARCH_OMEGA - 1) // (d + 0.1)·S < 0.1·S·ω ⇔ d < 0.1·(ω − 1)
+	testing.expect(t, march_rejects(gap * 0.9, 0.1, step, MARCH_OMEGA))
+	testing.expect(t, !march_rejects(gap * 1.1, 0.1, step, MARCH_OMEGA))
+}
+
+@(test)
+test_march_settings :: proc(t: ^testing.T) {
+	// Off (the default): the plain march, so the image does not change. On: over-relaxed, footprint hit threshold.
+	off := march_settings(false)
+	testing.expect_value(t, off.omega, 1)
+	testing.expect_value(t, off.hit_footprint, 0)
+	on := march_settings(true)
+	testing.expect_value(t, on.omega, MARCH_OMEGA)
+	testing.expect_value(t, on.hit_footprint, HIT_FOOTPRINT)
+	testing.expect(t, MARCH_OMEGA > 1 && MARCH_OMEGA < 2) // over-relaxation that still converges (Keinert et al.)
+	// march_hit_eps: HIT_EPS when off, at any distance; when on, never below HIT_EPS, and a fraction of the pixel
+	// footprint far away.
+	scale := pixel_footprint_scale(VIEWER_FOV, 1080)
+	testing.expect_value(t, march_hit_eps(10, scale, off.hit_footprint), HIT_EPS)
+	testing.expect_value(t, march_hit_eps(1e-3, scale, on.hit_footprint), HIT_EPS)
+	testing.expect_value(t, march_hit_eps(10, scale, on.hit_footprint), HIT_FOOTPRINT * 10 * scale)
+	// shadow_hit_eps: HIT_EPS when off; on, a fraction of the shadow map texel (never below HIT_EPS).
+	testing.expect_value(t, shadow_hit_eps(0.01, false), HIT_EPS)
+	testing.expect_value(t, shadow_hit_eps(0.01, true), SHADOW_HIT_TEXELS * 0.01)
+	testing.expect_value(t, shadow_hit_eps(1e-5, true), HIT_EPS)
+	testing.expect(t, !MARCH_RELAXED_DEFAULT) // the viewer and --image keep the plain march
 }

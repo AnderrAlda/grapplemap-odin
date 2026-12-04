@@ -3,7 +3,8 @@
 // matter: macOS clips a hidden window to the screen), no vsync, one `glFinish` per frame so GPU time is inside the
 // sample. Each frame ends resolving the samples into a single-sample framebuffer of the same size (the viewer pays
 // that resolve too, when the window is presented). Reports p50/p95/max per path, the modern path's GPU time per pass (`GL_TIME_ELAPSED` queries, #264) and
-// the GL renderer, with a verdict against TARGET_P95_MS. No optimisation lives here. Needs a display:
+// the GL renderer, with a verdict against TARGET_P95_MS for the exact modern path and for it with the relaxed march
+// (#264, PR 3: `Modern_Renderer.relaxed`, off in the viewer). No optimisation lives here. Needs a display:
 // `./build.sh bench-render`. The numbers measure latency per frame (draw + finish), not throughput.
 package bench_render
 
@@ -39,6 +40,7 @@ EXIT_LEAK :: 3
 Path :: enum {
 	Reference,
 	Modern,
+	Modern_Relaxed,
 	Modern_Ghost,
 }
 
@@ -51,9 +53,10 @@ PASS_LABELS := [render.Modern_Pass]string {
 }
 
 PATH_LABELS := [Path]string {
-	.Reference    = "reference",
-	.Modern       = "modern (Night, AA)",
-	.Modern_Ghost = "modern + ghost (extra)",
+	.Reference      = "reference",
+	.Modern         = "modern exact (Night, AA)",
+	.Modern_Relaxed = "modern exact + relaxed",
+	.Modern_Ghost   = "modern + ghost (extra)",
 }
 
 main :: proc() {
@@ -145,7 +148,7 @@ run :: proc() -> int {
 		fmt.println("warning: no GPU timer queries: frame times only")
 	}
 
-	modern_p95: f64
+	p95: [Path]f64
 	for path in Path {
 		times: [BENCH_FRAMES]f64
 		pass_storage: [render.Modern_Pass][BENCH_FRAMES]f64
@@ -154,6 +157,7 @@ run :: proc() -> int {
 			pass_ms[pass] = samples[:]
 		}
 		modern.timing = &timings if has_timings && path != .Reference else nil
+		modern.relaxed = path == .Modern_Relaxed // the relaxed march of #264 (PR 3, block B), off elsewhere
 		if code := bench_path(path, &g, start, &scene, &modern, &target, times[:], pass_ms);
 		   code != EXIT_OK {
 			return code
@@ -185,26 +189,28 @@ run :: proc() -> int {
 				fmt.println("  warning: the timer queries read 0: the per-pass rows mean nothing")
 			}
 		}
-		if path == .Modern {
-			modern_p95 = s.p95
-		}
+		p95[path] = s.p95
 	}
 	modern.timing = nil
-	fmt.printfln(
-		"verdict: modern p95 %.2f ms vs %.1f ms: %s",
-		modern_p95,
-		TARGET_P95_MS,
-		verdict(
-			modern_p95,
+	modern.relaxed = false
+	for path in ([?]Path{.Modern, .Modern_Relaxed}) {
+		fmt.printfln(
+			"verdict: %s p95 %.2f ms vs %.1f ms: %s",
+			PATH_LABELS[path],
+			p95[path],
 			TARGET_P95_MS,
-			int(target.width),
-			int(target.height),
-			int(target.samples),
-			BENCH_WIDTH,
-			BENCH_HEIGHT,
-			BENCH_SAMPLES,
-		),
-	)
+			verdict(
+				p95[path],
+				TARGET_P95_MS,
+				int(target.width),
+				int(target.height),
+				int(target.samples),
+				BENCH_WIDTH,
+				BENCH_HEIGHT,
+				BENCH_SAMPLES,
+			),
+		)
+	}
 	return EXIT_OK
 }
 
@@ -342,7 +348,7 @@ bench_path :: proc(
 				fmt.eprintfln("error: draw: %v", err)
 				return EXIT_RENDER_ERROR
 			}
-		case .Modern, .Modern_Ghost:
+		case .Modern, .Modern_Relaxed, .Modern_Ghost:
 			if err := render.modern_draw_scene(
 				modern,
 				shown,
