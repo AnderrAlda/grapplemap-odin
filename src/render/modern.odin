@@ -125,6 +125,7 @@ Shadow_Uniform :: enum {
 	Box_Min,
 	Box_Max,
 	Ray,
+	Hit_Eps,
 }
 
 @(private, rodata)
@@ -135,6 +136,7 @@ SHADOW_UNIFORM_NAMES := [Shadow_Uniform]cstring {
 	.Box_Min = "boxMin",
 	.Box_Max = "boxMax",
 	.Ray     = "shadowRay",
+	.Hit_Eps = "hitEps",
 }
 
 // Mat_Uniform names modern_mat's uniforms; MAT_UNIFORM_NAMES are their GLSL names (test_modern_shader_names_match).
@@ -204,6 +206,87 @@ HIT_EPS :: 0.0005
 NORMAL_EPS :: 0.0005
 @(private)
 RIM_POWER :: 3.0
+
+// The relaxed march (#264, PR 3, block B; on since the M3 numbers of #270: p95 21.44 → 18.09 ms). MARCH_OMEGA
+// over-relaxes each step (Keinert et al. 2014, "Enhanced Sphere Tracing"), chosen with the rays of
+// test_march_relaxed_matches_plain (at the time, 39528 plain steps; ω 1.1 → 35768, 1.15 → 35105, 1.2 → 35315,
+// 1.3 → 37011, 1.5 → 39988: above, the rejections cost more than the longer steps save, since the steps are already
+// SLAB_STEP_SCALE short and the limbs close). HIT_FOOTPRINT is pass 4's hit threshold as a fraction of the pixel
+// footprint (a quarter: aa_coverage's ramp spans a whole one, so most of it stays). SHADOW_HIT_TEXELS is pass 2's, in
+// shadow map texels: half a texel is ≈ 2.5-4 mm for shadow_frustum's usual 2.5-4 m extent at SHADOW_MAP_SIZE 512,
+// under SHADOW_BIAS but not far from it, and along a grazing light the hit moves ≈ hitEps / cos θ (it shifts shadow
+// edges a little: the screenshots of #270). Both never go below HIT_EPS.
+@(private)
+MARCH_OMEGA :: 1.15
+@(private)
+HIT_FOOTPRINT :: 0.25
+@(private)
+SHADOW_HIT_TEXELS :: 0.5
+
+// march_hit_eps is pass 4's hit threshold at `t` (modern_body.fs): HIT_FOOTPRINT pixel footprints, at least HIT_EPS.
+@(private)
+march_hit_eps :: proc(t, pixel_scale: f64) -> f64 {
+	return max(HIT_EPS, HIT_FOOTPRINT * t * pixel_scale)
+}
+
+// shadow_hit_eps is pass 2's hit threshold (the uniform `hitEps` of modern_shadow.fs): SHADOW_HIT_TEXELS shadow map
+// texels (`Shadow_Frustum.texel`), at least HIT_EPS.
+@(private)
+shadow_hit_eps :: proc(texel: f64) -> f64 {
+	return max(HIT_EPS, SHADOW_HIT_TEXELS * texel)
+}
+
+// march_rejects is the over-relaxed march's check (marchRejects in modern_sdf.glsl; Keinert et al.): with omega > 1 a
+// point is rejected, and the march goes back to the plain step from the previous point, when it is inside the body
+// (d < 0: the step overshot) or its safe sphere and the previous one do not overlap along the ray, so a surface may
+// lie between them. Never with omega = 1: the plain march.
+@(private)
+march_rejects :: proc(d, prev_d, step, omega: f64) -> bool {
+	return omega > 1 && (d < 0 || (d + prev_d) * SLAB_STEP_SCALE < step)
+}
+
+// March_Result: where the march stopped, whether it hit and how many distance evaluations it took.
+@(private)
+March_Result :: struct {
+	t:     f64,
+	hit:   bool,
+	steps: int,
+}
+
+// march_sdf is the CPU mirror of the shaders' march (modern_shadow.fs; modern_body.fs without the AA bookkeeping):
+// from `t` to `t_exit` along `origin + t·dir` over player `player`'s `sdf_eval`, a hit at d < `hit_eps`, each step
+// d·SLAB_STEP_SCALE·omega, a rejected point (march_rejects) replaced by the plain step from the previous one (omega
+// drops to 1 for the rest of the ray). Leaving the box ends the march only if the plain step would leave it too.
+@(private)
+march_sdf :: proc(
+	scene: Sdf_Scene,
+	player: int,
+	origin, dir: core.V3,
+	t, t_exit, omega, hit_eps: f64,
+) -> March_Result {
+	t, omega := t, omega
+	prev_d, step := 0.0, 0.0
+	for i in 0 ..< MAX_STEPS {
+		d := sdf_eval(scene, player, origin + dir * t)
+		if march_rejects(d, prev_d, step, omega) {
+			t += prev_d * SLAB_STEP_SCALE - step
+			step = prev_d * SLAB_STEP_SCALE
+			omega = 1
+			continue
+		}
+		if d < hit_eps {
+			return {t, true, i + 1}
+		}
+		t_prev := t
+		step = d * SLAB_STEP_SCALE * omega
+		prev_d = d
+		t += step
+		if t > t_exit && (omega <= 1 || t_prev + d * SLAB_STEP_SCALE > t_exit) {
+			return {t, false, i + 1}
+		}
+	}
+	return {t, false, MAX_STEPS}
+}
 
 // Ghost picks the player drawn translucent by pass 5 (ADR 0008 d10), by render slot: slot p is the body in
 // `theme.players[p]`'s colour (sdf_scene_build). An enum rather than `Maybe(int)`: the zero value is "no ghost" (the
@@ -302,6 +385,9 @@ MODERN_GLSL_DEFINES := [?]Glsl_Define {
 	{"SDF_FAR", SDF_FAR, false},
 	{"HIT_EPS", HIT_EPS, false},
 	{"NORMAL_EPS", NORMAL_EPS, false},
+	{"NORMAL_REACH", NORMAL_REACH, false},
+	{"MARCH_OMEGA", MARCH_OMEGA, false},
+	{"HIT_FOOTPRINT", HIT_FOOTPRINT, false},
 	{"RIM_POWER", RIM_POWER, false},
 	{"CAMERA_NEAR", core.CAMERA_NEAR, false},
 	{"MAT_HALF_SIZE", MAT_HALF_SIZE, false},
@@ -1119,6 +1205,8 @@ modern_draw_scene :: proc(
 	rlgl.SetUniformMatrix(r.loc_shadow[.Mvp], to_raylib(frustum.view_proj))
 	rlgl.SetUniform(r.loc_shadow[.Data], &data_unit, c.int(rl.ShaderUniformDataType.INT), 1)
 	rlgl.SetUniform(r.loc_shadow[.Ray], &ray, c.int(rl.ShaderUniformDataType.VEC3), 1)
+	shadow_eps := f32(shadow_hit_eps(frustum.texel))
+	rlgl.SetUniform(r.loc_shadow[.Hit_Eps], &shadow_eps, c.int(rl.ShaderUniformDataType.FLOAT), 1)
 	gl.BindVertexArray(r.proxy_vao)
 	for box, p in casters {
 		lo, hi := v3_to_f32(box.min), v3_to_f32(box.max)

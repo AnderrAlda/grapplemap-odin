@@ -493,6 +493,60 @@ sdf_eval_culled :: proc(scene: Sdf_Scene, player: int, p: core.V3) -> (d: f64, c
 	return min(smin_poly(groups[.Torso], groups[.Attached], SMOOTH_K), groups[.Other]), colour
 }
 
+// NORMAL_TETRAHEDRON are the directions of the tetrahedron gradient's four samples (`sceneNormal`: k.xyy, k.yyx,
+// k.yxy, k.xxx with k = (1, −1)), each taken at p + NORMAL_EPS·dir.
+@(private)
+NORMAL_TETRAHEDRON :: [4]core.V3{{1, -1, -1}, {-1, -1, 1}, {-1, 1, -1}, {1, 1, 1}}
+
+// NORMAL_REACH (m) bounds how far a normal sample lies from p: |NORMAL_EPS·(±1, ±1, ±1)| = √3·NORMAL_EPS ≈ 1.73·
+// NORMAL_EPS, taken as 2·NORMAL_EPS so f32 rounding in the shader cannot push a sample's real gap below the bound.
+@(private)
+NORMAL_REACH :: 2 * NORMAL_EPS
+
+// sdf_eval_normal_samples is `sdf_eval` at the four samples of the normal (p + NORMAL_EPS·NORMAL_TETRAHEDRON[i]) in
+// one pass over the limbs, the CPU mirror of the shader's `sceneNormal` (#264, PR 3): each primitive's points are read
+// once for the four. The cull is `sdf_eval_culled`'s, shared: limbs in the order of their gap at p, and a limb is
+// skipped when `gap(p) − NORMAL_REACH` (≤ its gap at every sample, triangle inequality) is ≥ the largest of the four
+// running nearest distances plus SMOOTH_K. Then, for every sample, each skipped primitive's distance is ≥ that
+// sample's final nearest + SMOOTH_K, which is `sdf_eval_culled`'s condition: each of the four values equals
+// `sdf_eval` (tests).
+@(private)
+sdf_eval_normal_samples :: proc(scene: Sdf_Scene, player: int, p: core.V3) -> (d: [4]f64) {
+	samples: [4]core.V3
+	for dir, i in NORMAL_TETRAHEDRON {
+		samples[i] = p + dir * NORMAL_EPS
+	}
+	groups: [Sdf_Group][4]f64
+	for &g in groups {
+		g = SDF_FAR
+	}
+	gaps: [Sdf_Limb]f64
+	first := Sdf_Limb(0)
+	for limb in Sdf_Limb {
+		gaps[limb] = sdf_limb_gap(scene, player, limb, p)
+		if gaps[limb] < gaps[first] {first = limb}
+	}
+	nearest := [4]f64{SDF_FAR, SDF_FAR, SDF_FAR, SDF_FAR}
+	for k in 0 ..< SDF_LIMBS {
+		limb := sdf_limb_visit(first, k)
+		farthest := max(nearest[0], nearest[1], nearest[2], nearest[3])
+		if gaps[limb] - NORMAL_REACH >= farthest + SMOOTH_K {continue}
+		r := scene.limbs[limb]
+		for i in r.first ..< min(r.end, scene.count[player]) {
+			prim := scene.prims[player][i]
+			for q, s in samples {
+				di := sdf_prim_dist(prim, q)
+				groups[prim.group][s] = min(groups[prim.group][s], di)
+				nearest[s] = min(nearest[s], di)
+			}
+		}
+	}
+	for s in 0 ..< 4 {
+		d[s] = min(smin_poly(groups[.Torso][s], groups[.Attached][s], SMOOTH_K), groups[.Other][s])
+	}
+	return
+}
+
 // sdf_limb_visit is the `k`-th limb the cull visits: `first`, then the others in Sdf_Limb order (the shader's loop).
 @(private)
 sdf_limb_visit :: proc(first: Sdf_Limb, k: int) -> Sdf_Limb {

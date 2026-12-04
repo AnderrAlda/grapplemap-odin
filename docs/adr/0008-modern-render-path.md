@@ -87,7 +87,10 @@ large uniform arrays, no filtering of float textures, no float render targets.
    culling, so only back faces** are rasterised.
    - The ray starts at `max(near plane, box entry)`, which also covers a camera inside the box.
    - The march runs at most `MAX_STEPS`, hit at `HIT_EPS`; a march that ends at `MAX_STEPS` without converging is a
-     miss (no speckles).
+     miss (no speckles). Since #264 (#270) it is over-relaxed (Keinert et al. 2014: each step × `MARCH_OMEGA`; a
+     point inside the body, or whose safe sphere misses the previous one, falls back to the plain step and ω = 1 for
+     the rest of the ray), and the hit threshold grows with the pixel footprint in the body pass
+     (`max(HIT_EPS, HIT_FOOTPRINT·footprint)`) and with the shadow map texel in the shadow pass (`SHADOW_HIT_TEXELS`).
    - A hit writes `gl_FragDepth` with the same projection (the original's matrices, `camera.odin`) as the mat and
      grid, so bodies sink into the mat and into each other correctly.
 5. **Shadows: a shadow map of the key light, rendered by marching the same SDF** into a depth texture of
@@ -159,4 +162,5 @@ left to raylib's defaults (ADR 0006, "Consequences").
 
 ### Open points
 - The tuning values are named constants in code and are tuned in the deliverable PRs, not here: `SMOOTH_K`,
-  `SLAB_STEP_SCALE`, `MAX_STEPS`, `HIT_EPS`, `SHADOW_MAP_SIZE`, `SHADOW_ELEVATION`, `GHOST_ALPHA`.
+  `SLAB_STEP_SCALE`, `MAX_STEPS`, `HIT_EPS`, `MARCH_OMEGA`, `HIT_FOOTPRINT`, `SHADOW_HIT_TEXELS`, `SHADOW_MAP_SIZE`,
+  `SHADOW_ELEVATION`, `GHOST_ALPHA`.

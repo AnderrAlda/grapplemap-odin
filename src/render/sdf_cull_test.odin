@@ -1,6 +1,7 @@
 package render
 
 import "app:core"
+import "core:log"
 import "core:math"
 import "core:math/rand"
 import "core:testing"
@@ -357,4 +358,191 @@ test_sdf_limb_sphere_empty :: proc(t: ^testing.T) {
 	// No primitives: a sphere no point is ever near, so the cull always skips it.
 	b := sdf_limb_sphere({})
 	testing.expect_value(t, b.r, -SDF_FAR)
+}
+
+@(test)
+test_sdf_normal_samples_exact :: proc(t: ^testing.T) {
+	// The four tetrahedron samples of the normal, in one pass over the limbs (#264, PR 3), are the full distances at
+	// p + NORMAL_EPS·NORMAL_TETRAHEDRON[i], bit for bit; and the shared cull does skip limbs on many points.
+	defer free_all(context.temp_allocator)
+	state := rand.create(CULL_SEED)
+	context.random_generator = rand.default_random_generator(&state)
+	checked, skipped := 0, 0
+	for pos in cull_poses(t) {
+		scene: Sdf_Scene
+		sdf_scene_build(pos, THEMES[.Night], &scene)
+		for p in 0 ..< core.PLAYER_COUNT {
+			for q in cull_points(scene, p) {
+				got := sdf_eval_normal_samples(scene, p, q)
+				for dir, i in NORMAL_TETRAHEDRON {
+					want := sdf_eval(scene, p, q + dir * NORMAL_EPS)
+					testing.expectf(
+						t,
+						got[i] == want,
+						"player %d at %v sample %d: one pass %v, full %v",
+						p,
+						q,
+						i,
+						got[i],
+						want,
+					)
+				}
+				checked += 1
+				if normal_cull_skips_some(scene, p, q) {skipped += 1}
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		skipped > checked / 2,
+		"the normal's cull skipped limbs on %d of %d points",
+		skipped,
+		checked,
+	)
+}
+
+// normal_cull_skips_some reports whether `sdf_eval_normal_samples` skips some limb at `q`: its loop replayed (visit
+// order, running nearest distances of the four samples), counting the skips instead of computing distances.
+@(private = "file")
+normal_cull_skips_some :: proc(scene: Sdf_Scene, p: int, q: core.V3) -> bool {
+	scene := scene
+	gaps: [Sdf_Limb]f64
+	first := Sdf_Limb(0)
+	for limb in Sdf_Limb {
+		gaps[limb] = sdf_limb_gap(scene, p, limb, q)
+		if gaps[limb] < gaps[first] {first = limb}
+	}
+	nearest := [4]f64{SDF_FAR, SDF_FAR, SDF_FAR, SDF_FAR}
+	for k in 0 ..< SDF_LIMBS {
+		limb := sdf_limb_visit(first, k)
+		if gaps[limb] - NORMAL_REACH >=
+		   max(nearest[0], nearest[1], nearest[2], nearest[3]) + SMOOTH_K {
+			return true
+		}
+		r := scene.limbs[limb]
+		for prim in scene.prims[p][r.first:min(r.end, scene.count[p])] {
+			for dir, s in NORMAL_TETRAHEDRON {
+				nearest[s] = min(nearest[s], sdf_prim_dist(prim, q + dir * NORMAL_EPS))
+			}
+		}
+	}
+	return false
+}
+
+@(test)
+test_normal_reach_covers_tetrahedron :: proc(t: ^testing.T) {
+	// Every sample is within NORMAL_REACH of p, so the gap at p minus NORMAL_REACH bounds the gap at each sample.
+	for dir in NORMAL_TETRAHEDRON {
+		o := dir * NORMAL_EPS
+		testing.expect(t, math.sqrt(o.x * o.x + o.y * o.y + o.z * o.z) < NORMAL_REACH)
+	}
+}
+
+// MARCH_RAYS rays per player and pose for the relaxed march test, from MARCH_EYE_DIST (m) beyond the proxy box's
+// centre toward random points of the box. MARCH_MAX_MISMATCH: at most this fraction of rays may hit with one march and
+// miss with the other (a grazing ray that only one converges on within MAX_STEPS; 4 of 3584 at MARCH_OMEGA 1.15);
+// MARCH_T_TOLERANCE (m): when both hit, the hits are this close (one within HIT_EPS of the surface each, along a ray
+// that is not grazing).
+@(private = "file")
+MARCH_RAYS :: 64
+@(private = "file")
+MARCH_EYE_DIST :: 3.0
+@(private = "file")
+MARCH_MAX_MISMATCH :: 0.002
+@(private = "file")
+MARCH_T_TOLERANCE :: 0.01
+
+@(test)
+test_march_relaxed_matches_plain :: proc(t: ^testing.T) {
+	// The over-relaxed march (#264, PR 3, block B; the shaders' march) finds the same hits as the plain one, a little
+	// apart, in fewer steps. With omega = 1 (the shaders' march after its first rejection) it is the plain march.
+	defer free_all(context.temp_allocator)
+	state := rand.create(CULL_SEED)
+	context.random_generator = rand.default_random_generator(&state)
+	rays, mismatched, far_apart := 0, 0, 0
+	steps_plain, steps_relaxed := 0, 0
+	for pos in cull_poses(t) {
+		scene: Sdf_Scene
+		sdf_scene_build(pos, THEMES[.Night], &scene)
+		for p in 0 ..< core.PLAYER_COUNT {
+			box := sdf_player_bounds(scene, p)
+			centre := (box.min + box.max) / 2
+			for _ in 0 ..< MARCH_RAYS {
+				eye := centre + cull_rand_dir() * MARCH_EYE_DIST
+				target := core.V3 {
+					rand.float64_range(box.min.x, box.max.x),
+					rand.float64_range(box.min.y, box.max.y),
+					rand.float64_range(box.min.z, box.max.z),
+				}
+				dir := target - eye
+				dir /= math.sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z)
+				t_enter, t_exit, in_box := ray_box_entry(eye, dir, box)
+				if !in_box {continue}
+				start := max(t_enter, 0)
+				plain := march_sdf(scene, p, eye, dir, start, t_exit, 1, HIT_EPS)
+				reference := march_reference(scene, p, eye, dir, start, t_exit)
+				testing.expectf(
+					t,
+					plain == reference,
+					"omega 1: %v, the old loop: %v",
+					plain,
+					reference,
+				)
+				relaxed := march_sdf(scene, p, eye, dir, start, t_exit, MARCH_OMEGA, HIT_EPS)
+				rays += 1
+				steps_plain += plain.steps
+				steps_relaxed += relaxed.steps
+				if plain.hit != relaxed.hit {
+					mismatched += 1
+				} else if plain.hit && abs(plain.t - relaxed.t) > MARCH_T_TOLERANCE {
+					far_apart += 1
+				}
+			}
+		}
+	}
+	testing.expect(t, rays > 0)
+	limit := int(MARCH_MAX_MISMATCH * f64(rays))
+	testing.expectf(
+		t,
+		mismatched <= limit,
+		"%d of %d rays hit with one march only",
+		mismatched,
+		rays,
+	)
+	testing.expectf(t, far_apart <= limit, "%d of %d hits far apart", far_apart, rays)
+	testing.expectf(
+		t,
+		steps_relaxed < steps_plain,
+		"relaxed %d steps, plain %d",
+		steps_relaxed,
+		steps_plain,
+	)
+	log.infof(
+		"march steps over %d rays: plain %d, relaxed %d; hit with one only %d, hits > %v m apart %d",
+		rays,
+		steps_plain,
+		steps_relaxed,
+		mismatched,
+		MARCH_T_TOLERANCE,
+		far_apart,
+	)
+}
+
+// march_reference is the march before #264's PR 3 (`t += d·SLAB_STEP_SCALE`, a hit at d < HIT_EPS, out past
+// `t_exit`), written apart from `march_sdf`: with omega = 1 the two must agree exactly, steps included.
+@(private = "file")
+march_reference :: proc(
+	scene: Sdf_Scene,
+	p: int,
+	origin, dir: core.V3,
+	t, t_exit: f64,
+) -> March_Result {
+	t := t
+	for i in 0 ..< MAX_STEPS {
+		d := sdf_eval(scene, p, origin + dir * t)
+		if d < HIT_EPS {return {t, true, i + 1}}
+		t += d * SLAB_STEP_SCALE
+		if t > t_exit {return {t, false, i + 1}}
+	}
+	return {t, false, MAX_STEPS}
 }

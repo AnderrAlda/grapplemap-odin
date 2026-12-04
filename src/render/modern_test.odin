@@ -236,9 +236,10 @@ test_structural_literals_skip_only_structural :: proc(t: ^testing.T) {
 	testing.expect(t, is_structural_literal("2"))
 	testing.expect(t, !is_structural_literal("3")) // SDF_TEXEL_COLOR_TAG, SDF_TEXEL_POINTS, SDF_GROUP_COUNT stay grepped
 	testing.expect(t, !is_structural_literal("27"))
-	// The only float defines the grep skips today are RIM_POWER and the tatami's 1 m × 2 m tile (#237); any other
-	// float must stay grepped.
-	escaping := [?]string{"RIM_POWER", "TATAMI_TILE_W", "TATAMI_TILE_L"}
+	// The only float defines the grep skips today are RIM_POWER, the tatami's 1 m × 2 m tile (#237) and the relaxed
+	// march's HIT_FOOTPRINT (a quarter footprint, #264; test_march_thresholds checks the body shader reads it); any
+	// other float must stay grepped.
+	escaping := [?]string{"RIM_POWER", "TATAMI_TILE_W", "TATAMI_TILE_L", "HIT_FOOTPRINT"}
 	buf: [64]u8
 	skipped_floats := 0
 	for d in MODERN_GLSL_DEFINES {
@@ -372,7 +373,7 @@ test_modern_shader_names_match :: proc(t: ^testing.T) {
 	)
 	for name in SHADOW_UNIFORM_NAMES {
 		found := false
-		for decl in ([]string{"vec3", "mat4", "int", "sampler2D"}) {
+		for decl in ([]string{"float", "vec3", "mat4", "int", "sampler2D"}) {
 			want := strings.concatenate(
 				{"uniform ", decl, " ", string(name), ";"},
 				context.temp_allocator,
@@ -686,4 +687,35 @@ test_ghost_glsl :: proc(t: ^testing.T) {
 		testing.expectf(t, glsl_uses(MODERN_BODY_FS, name), "modern_body.fs ignores %s", name)
 	}
 	testing.expect_value(t, BODY_UNIFORM_NAMES[.Ghost], cstring("ghost"))
+}
+
+@(test)
+test_march_rejects :: proc(t: ^testing.T) {
+	// march_rejects (#264, PR 3): only with omega > 1, and then when the point is inside (d < 0) or its safe sphere
+	// and the previous one leave a gap along the ray.
+	step := 0.1 * SLAB_STEP_SCALE * MARCH_OMEGA // the relaxed step taken from a point at d = 0.1
+	testing.expect(t, !march_rejects(0.05, 0.1, step, 1)) // plain march: never
+	testing.expect(t, !march_rejects(-0.01, 0.1, step, 1))
+	testing.expect(t, march_rejects(-0.001, 0.1, step, MARCH_OMEGA)) // overshot into the body
+	testing.expect(t, !march_rejects(0, 0, 0, MARCH_OMEGA)) // the first step
+	testing.expect(t, !march_rejects(0.1, 0.1, step, MARCH_OMEGA)) // the spheres overlap
+	gap := 0.1 * (MARCH_OMEGA - 1) // (d + 0.1)·S < 0.1·S·ω ⇔ d < 0.1·(ω − 1)
+	testing.expect(t, march_rejects(gap * 0.9, 0.1, step, MARCH_OMEGA))
+	testing.expect(t, !march_rejects(gap * 1.1, 0.1, step, MARCH_OMEGA))
+}
+
+@(test)
+test_march_thresholds :: proc(t: ^testing.T) {
+	testing.expect(t, MARCH_OMEGA > 1 && MARCH_OMEGA < 2) // over-relaxation that still converges (Keinert et al.)
+	// march_hit_eps: never below HIT_EPS (near the eye), a fraction of the pixel footprint far away.
+	scale := pixel_footprint_scale(VIEWER_FOV, 1080)
+	testing.expect_value(t, march_hit_eps(1e-3, scale), HIT_EPS)
+	testing.expect_value(t, march_hit_eps(10, scale), HIT_FOOTPRINT * 10 * scale)
+	// shadow_hit_eps: a fraction of the shadow map texel, never below HIT_EPS.
+	testing.expect_value(t, shadow_hit_eps(0.01), SHADOW_HIT_TEXELS * 0.01)
+	testing.expect_value(t, shadow_hit_eps(1e-5), HIT_EPS)
+	// The shaders read the constants by name, in code (HIT_FOOTPRINT, 0.25, escapes the literal grep).
+	testing.expect(t, glsl_uses(MODERN_BODY_FS, "HIT_FOOTPRINT"))
+	testing.expect(t, glsl_uses(MODERN_BODY_FS, "MARCH_OMEGA"))
+	testing.expect(t, glsl_uses(MODERN_SHADOW_FS, "MARCH_OMEGA"))
 }
