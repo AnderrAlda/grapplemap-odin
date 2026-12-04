@@ -128,9 +128,7 @@ ellipsize :: proc(
 
 @(private = "file")
 measure :: proc(s: string, data: rawptr) -> f32 {
-	font := (^rl.Font)(data)^
-	cs := strings.clone_to_cstring(s, context.temp_allocator)
-	return rl.MeasureTextEx(font, cs, FONT_SIZE, HUD_TEXT_SPACING).x
+	return text_width((^rl.Font)(data)^, s)
 }
 
 // draw_text_fit draws `text` left-aligned and vertically centred in `r`, ellipsised if wider than `r` (minus padding).
@@ -142,7 +140,7 @@ draw_text_fit :: proc(font: rl.Font, text: string, r: Rect, color: rl.Color) {
 	rl.DrawTextEx(font, cs, pos, FONT_SIZE, HUD_TEXT_SPACING, color)
 }
 
-@(private = "file")
+@(private)
 to_rl :: proc(r: Rect) -> rl.Rectangle {
 	return {r.x, r.y, r.w, r.h}
 }
@@ -206,6 +204,7 @@ WIDGET_CHIP_EXCLUDE_COLOR :: rl.Color{150, 60, 64, 245}
 WIDGET_CHIP_CROSS_HALF :: 4
 WIDGET_CHIP_CROSS_THICK :: 1.5
 WIDGET_CHIP_EXCLUDE_PREFIX :: "-"
+WIDGET_PILL_ROUNDNESS :: 1
 WIDGET_LIST_WHEEL_ROWS :: 3
 WIDGET_TAB_ACTIVE_COLOR :: rl.Color{64, 130, 220, 245}
 WIDGET_PANEL_BORDER_COLOR :: rl.Color{72, 80, 102, 255}
@@ -251,7 +250,7 @@ chip_update :: proc(l: Chip_Layout, m: Mouse_State) -> (close_clicked: bool) {
 
 draw_chip :: proc(font: rl.Font, l: Chip_Layout, label: string, kind: Chip_Kind, m: Mouse_State) {
 	color := WIDGET_CHIP_INCLUDE_COLOR if kind == .Include else WIDGET_CHIP_EXCLUDE_COLOR
-	rl.DrawRectangleRounded(to_rl(l.rect), 1, HUD_ROUND_SEGMENTS, color)
+	rl.DrawRectangleRounded(to_rl(l.rect), WIDGET_PILL_ROUNDNESS, HUD_ROUND_SEGMENTS, color)
 	text := l.rect
 	text.w -= WIDGET_CHIP_CLOSE_WIDTH - HUD_TEXT_PADDING // draw_text_fit pads both sides
 	draw_text_fit(font, chip_text(label, kind), text, HUD_TEXT_COLOR)
@@ -263,7 +262,8 @@ draw_chip :: proc(font: rl.Font, l: Chip_Layout, label: string, kind: Chip_Kind,
 }
 
 // List_State: a virtual list of fixed-height rows. `scroll` is in pixels from the top; `selected`/`hovered` are row
-// indices (`hovered` = -1 when the mouse is not over a row). The click fields implement the double click.
+// indices (`hovered` = -1 when the mouse is not over a row; start from `LIST_STATE_INIT` or run `list_update` before
+// the first `draw_list`). The click fields implement the double click.
 List_State :: struct {
 	scroll:      f32,
 	selected:    int,
@@ -271,6 +271,10 @@ List_State :: struct {
 	click_armed: bool,
 	click_row:   int,
 	click_time:  f64,
+}
+
+LIST_STATE_INIT :: List_State {
+	hovered = -1,
 }
 
 list_max_scroll :: proc(rows: int, row_h: f32, view: Rect) -> f32 {
@@ -293,7 +297,8 @@ list_row_at :: proc(s: List_State, rows: int, row_h: f32, view: Rect, p: [2]f32)
 	if row_h <= 0 || !rect_contains(view, p) {
 		return -1
 	}
-	row := int((p.y - view.y + s.scroll) / row_h)
+	scroll := clamp(s.scroll, 0, list_max_scroll(rows, row_h, view))
+	row := int((p.y - view.y + scroll) / row_h)
 	return row if row < rows else -1
 }
 
@@ -341,6 +346,8 @@ list_scroll_to :: proc(s: ^List_State, index, rows: int, row_h: f32, view: Rect)
 }
 
 // draw_list draws the background, then only the visible rows (selected/hovered highlighted), each through `row`.
+// Rows sit at the clamped scroll, as in `list_visible_range`, even if `rows` shrank since `list_update`. Clips with
+// raylib's scissor, which does not nest: it ends any scissor the caller had set.
 draw_list :: proc(
 	s: List_State,
 	rows: int,
@@ -353,8 +360,9 @@ draw_list :: proc(
 	rl.BeginScissorMode(i32(view.x), i32(view.y), i32(view.w), i32(view.h))
 	defer rl.EndScissorMode()
 	first, end := list_visible_range(s, rows, row_h, view)
+	scroll := clamp(s.scroll, 0, list_max_scroll(rows, row_h, view))
 	for i in first ..< end {
-		r := Rect{view.x, view.y + f32(i) * row_h - s.scroll, view.w, row_h}
+		r := Rect{view.x, view.y + f32(i) * row_h - scroll, view.w, row_h}
 		if i == s.selected {
 			rl.DrawRectangleRec(to_rl(r), HUD_ROW_SELECTED_COLOR)
 		} else if i == s.hovered {

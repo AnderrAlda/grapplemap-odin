@@ -113,7 +113,7 @@ test_text_field_word_backspace :: proc(t: ^testing.T) {
 test_text_field_paste :: proc(t: ^testing.T) {
 	f := field_with("ab", 1)
 	defer text_field_destroy(&f)
-	testing.expect(t, text_field_apply(&f, {paste = "x\ny\tz\r\n"}))
+	testing.expect(t, text_field_apply(&f, {paste = "x\ny\tz\r\n\u2028\u2029\xff"}))
 	testing.expect_value(t, text_field_text(&f), "axyzb")
 	testing.expect_value(t, f.cursor, 4)
 }
@@ -138,7 +138,31 @@ test_text_field_max_length :: proc(t: ^testing.T) {
 		&g,
 		{paste = strings.repeat("é🥋", TEXT_FIELD_MAX_BYTES, context.temp_allocator)},
 	)
+	paste := strings.repeat("é🥋", TEXT_FIELD_MAX_BYTES, context.temp_allocator)
 	testing.expect(t, len(g.buf) <= TEXT_FIELD_MAX_BYTES)
 	testing.expect(t, utf8.valid_string(text_field_text(&g)))
+	testing.expect(t, strings.has_prefix(paste, text_field_text(&g)))
+	// a shorter rune after one that did not fit is not inserted either
+	h: Text_Field
+	defer text_field_destroy(&h)
+	text_field_apply(
+		&h,
+		{paste = strings.repeat("a", TEXT_FIELD_MAX_BYTES - 1, context.temp_allocator)},
+	)
+	testing.expect(t, !text_field_apply(&h, {paste = "éa"}))
+	testing.expect_value(t, len(h.buf), TEXT_FIELD_MAX_BYTES - 1)
 	testing.expect_value(t, g.cursor, len(g.buf))
+}
+
+@(test)
+test_text_field_frame_order :: proc(t: ^testing.T) {
+	// runes, then paste, then edit keys: `a` typed and Backspace in one frame leave the text as it was
+	f := field_with("xy", 1)
+	defer text_field_destroy(&f)
+	text_field_apply(&f, {runes = {'a'}, keys = {.Backspace}})
+	testing.expect_value(t, text_field_text(&f), "xy")
+	testing.expect_value(t, f.cursor, 1)
+	text_field_apply(&f, {runes = {'a'}, paste = "b", keys = {.Home}})
+	testing.expect_value(t, text_field_text(&f), "xaby")
+	testing.expect_value(t, f.cursor, 0)
 }

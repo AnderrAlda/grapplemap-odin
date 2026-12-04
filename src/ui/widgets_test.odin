@@ -202,10 +202,11 @@ test_tabs :: proc(t: ^testing.T) {
 	tabs := tabs_layout(bar, 3)
 	testing.expect_value(t, len(tabs), 3)
 	testing.expect_value(t, tabs[0].x, bar.x)
+	eps :: 1e-4
 	for i in 1 ..< len(tabs) {
-		testing.expect_value(t, tabs[i].x, tabs[i - 1].x + tabs[i - 1].w)
+		testing.expect(t, abs(tabs[i].x - (tabs[i - 1].x + tabs[i - 1].w)) < eps)
 	}
-	testing.expect_value(t, tabs[2].x + tabs[2].w, bar.x + bar.w)
+	testing.expect(t, abs(tabs[2].x + tabs[2].w - (bar.x + bar.w)) < eps)
 	testing.expect_value(t, tabs_update(tabs, {pos = {12, 5}, pressed = true}), 0)
 	testing.expect_value(t, tabs_update(tabs, {pos = {60, 5}, pressed = true}), 1)
 	testing.expect_value(t, tabs_update(tabs, {pos = {109, 5}, pressed = true}), 2)

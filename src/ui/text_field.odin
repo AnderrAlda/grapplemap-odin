@@ -10,6 +10,8 @@ import rl "vendor:raylib"
 
 // A paste or a long typing run stops here, cut on a rune boundary.
 TEXT_FIELD_MAX_BYTES :: 256
+LINE_SEPARATOR :: '\u2028'
+PARAGRAPH_SEPARATOR :: '\u2029'
 WIDGET_FIELD_COLOR :: rl.Color{36, 41, 54, 245}
 WIDGET_FIELD_FOCUS_COLOR :: rl.Color{64, 130, 220, 255}
 WIDGET_FIELD_BORDER :: 1
@@ -50,12 +52,20 @@ text_field_destroy :: proc(f: ^Text_Field) {
 
 // text_field_apply applies one frame: typed runes, then the paste, then the edit keys in `Edit_Key` order (two edit
 // keys in one frame are rare; a fixed order keeps it deterministic). Control characters and line breaks are dropped.
+// Once a rune does not fit, the rest of the frame's text is dropped too, so the field keeps a prefix of it.
 text_field_apply :: proc(f: ^Text_Field, input: Text_Input) -> (changed: bool) {
+	full := false
 	for r in input.runes {
-		changed |= field_insert(f, r)
+		if full {
+			break
+		}
+		changed |= field_insert(f, r, &full)
 	}
 	for r in input.paste {
-		changed |= field_insert(f, r)
+		if full {
+			break
+		}
+		changed |= field_insert(f, r, &full)
 	}
 	text := text_field_text(f)
 	for k in input.keys {
@@ -116,14 +126,19 @@ word_start_before :: proc(text: string, cursor: int) -> int {
 	return i
 }
 
-// field_insert inserts `r` at the cursor; false (nothing inserted) for a control character or when the field is full.
+// field_insert inserts `r` at the cursor; false (nothing inserted) for a control character, a line or paragraph
+// separator, invalid UTF-8, or when the field is full (then `full^` is set).
 @(private = "file")
-field_insert :: proc(f: ^Text_Field, r: rune) -> bool {
-	if unicode.is_control(r) || r == utf8.RUNE_ERROR {
+field_insert :: proc(f: ^Text_Field, r: rune, full: ^bool) -> bool {
+	if unicode.is_control(r) ||
+	   r == utf8.RUNE_ERROR ||
+	   r == LINE_SEPARATOR ||
+	   r == PARAGRAPH_SEPARATOR {
 		return false
 	}
 	bytes, n := utf8.encode_rune(r)
 	if len(f.buf) + n > TEXT_FIELD_MAX_BYTES {
+		full^ = true
 		return false
 	}
 	inject_at_elems(&f.buf, f.cursor, ..bytes[:n])
@@ -133,6 +148,7 @@ field_insert :: proc(f: ^Text_Field, r: rune) -> bool {
 
 // draw_text_field draws the box, the text scrolled left just enough to keep the cursor in view, a caret when
 // `focused`, and `placeholder` (dimmed) when the field is empty. Runes outside the atlas draw as raylib's fallback.
+// Clips with raylib's scissor, which does not nest: it ends any scissor the caller had set.
 draw_text_field :: proc(
 	font: rl.Font,
 	r: Rect,
@@ -140,7 +156,7 @@ draw_text_field :: proc(
 	focused: bool,
 	placeholder: string,
 ) {
-	rr := rl.Rectangle{r.x, r.y, r.w, r.h}
+	rr := to_rl(r)
 	rl.DrawRectangleRounded(rr, HUD_ROUNDNESS, HUD_ROUND_SEGMENTS, WIDGET_FIELD_COLOR)
 	if focused {
 		rl.DrawRectangleRoundedLinesEx(
@@ -173,6 +189,7 @@ draw_text_field :: proc(
 }
 
 // text_width is the drawn width of `s` at the HUD size.
+@(private)
 text_width :: proc(font: rl.Font, s: string) -> f32 {
 	cs := strings.clone_to_cstring(s, context.temp_allocator)
 	return rl.MeasureTextEx(font, cs, FONT_SIZE, HUD_TEXT_SPACING).x
