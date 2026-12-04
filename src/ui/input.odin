@@ -3,52 +3,83 @@ package ui
 import "core:strings"
 import rl "vendor:raylib"
 
-// Binding is one key of the viewer (docs/specs/phase-3-viewer.md). `BINDINGS` is the only place keys are bound.
+// Modifier is a held modifier key, left or right (ADR 0009 d5). AltGr arrives as Right Alt (X11) or Ctrl+Right Alt
+// (Windows), so it matches no binding.
+Modifier :: enum u8 {
+	Shift,
+	Ctrl,
+	Alt,
+}
+
+// Binding is one key of the viewer (docs/specs/phase-3-viewer.md, ADR 0009 d10). `BINDINGS` is the only place
+// action keys are bound. It fires when `key` is pressed and the held modifiers equal `mods` exactly, so Ctrl+V
+// (paste) never also fires V.
 Binding :: struct {
 	key:    rl.KeyboardKey,
-	shift:  bool,
+	mods:   bit_set[Modifier],
 	action: Action,
 }
 
 @(rodata)
 BINDINGS := []Binding {
-	{.TAB, false, .Next_Transition},
-	{.TAB, true, .Prev_Transition},
-	{.ENTER, false, .Play_Selected},
-	{.N, false, .Arrive},
-	{.ESCAPE, false, .Back},
-	{.SPACE, false, .Toggle_Play},
-	{.LEFT_BRACKET, false, .Speed_Down},
-	{.RIGHT_BRACKET, false, .Speed_Up},
-	{.L, false, .Toggle_Loop},
-	{.M, false, .Toggle_Mirror},
-	{.S, false, .Toggle_Swap},
-	{.V, false, .Toggle_Style},
-	{.T, false, .Cycle_Theme},
-	{.G, false, .Cycle_Ghost},
+	{.TAB, {}, .Next_Transition},
+	{.TAB, {.Shift}, .Prev_Transition},
+	{.ENTER, {}, .Play_Selected},
+	{.N, {}, .Arrive},
+	{.ESCAPE, {}, .Back},
+	{.SPACE, {}, .Toggle_Play},
+	{.LEFT_BRACKET, {}, .Speed_Down},
+	{.RIGHT_BRACKET, {}, .Speed_Up},
+	{.L, {}, .Toggle_Loop},
+	{.M, {}, .Toggle_Mirror},
+	{.S, {}, .Toggle_Swap},
+	{.V, {}, .Toggle_Style},
+	{.T, {}, .Cycle_Theme},
+	{.G, {}, .Cycle_Ghost},
+	{.P, {}, .Toggle_Panel},
+	{.F, {.Ctrl}, .Focus_Search},
+	{.LEFT, {.Alt}, .History_Back},
+	{.RIGHT, {.Alt}, .History_Forward},
+	{.ONE, {}, .Camera_Preset_N},
+	{.TWO, {}, .Camera_Preset_E},
+	{.THREE, {}, .Camera_Preset_S},
+	{.FOUR, {}, .Camera_Preset_W},
+	{.FIVE, {}, .Camera_Preset_Top},
+	{.F1, {}, .Toggle_Help},
 }
 
-// action_for is the action bound to `key` with `shift` held (pure).
-action_for :: proc(key: rl.KeyboardKey, shift: bool) -> (a: Action, ok: bool) {
+// action_for is the action bound to `key` with exactly `mods` held (pure).
+action_for :: proc(key: rl.KeyboardKey, mods: bit_set[Modifier]) -> (a: Action, ok: bool) {
 	for b in BINDINGS {
-		if b.key == key && b.shift == shift {
+		if b.key == key && b.mods == mods {
 			return b.action, true
 		}
 	}
 	return {}, false
 }
 
-// poll_actions appends the actions whose key was pressed this frame (not unit-tested: calls raylib).
+// poll_actions appends the actions whose key was pressed this frame with exactly its modifiers held (not
+// unit-tested: calls raylib). Interim: the shell moves to `route` (`focus.odin`) in the next PR of #280.
 poll_actions :: proc(out: ^[dynamic]Action) {
-	shift := rl.IsKeyDown(.LEFT_SHIFT) || rl.IsKeyDown(.RIGHT_SHIFT)
+	mods: bit_set[Modifier]
+	if rl.IsKeyDown(.LEFT_SHIFT) || rl.IsKeyDown(.RIGHT_SHIFT) {
+		mods += {.Shift}
+	}
+	if rl.IsKeyDown(.LEFT_CONTROL) || rl.IsKeyDown(.RIGHT_CONTROL) {
+		mods += {.Ctrl}
+	}
+	if rl.IsKeyDown(.LEFT_ALT) || rl.IsKeyDown(.RIGHT_ALT) {
+		mods += {.Alt}
+	}
 	for b in BINDINGS {
-		if b.shift == shift && rl.IsKeyPressed(b.key) {
+		if b.mods == mods && rl.IsKeyPressed(b.key) {
 			append(out, b.action)
 		}
 	}
 }
 
-// CAMERA_KEYS maps held keys to `Camera_Key` (arrows, Home/End); `CAMERA_RESET_KEY` is `camera_reset`'s.
+// CAMERA_KEYS maps held keys to `Camera_Key` (arrows, Home/End); `CAMERA_RESET_KEY` is `camera_reset`'s. Both ignore
+// modifiers, except that with Alt held the arrows never orbit (`route`, ADR 0009 d5).
 @(rodata)
 CAMERA_KEYS := [Camera_Key]rl.KeyboardKey {
 	.Left  = .LEFT,
@@ -61,6 +92,7 @@ CAMERA_KEYS := [Camera_Key]rl.KeyboardKey {
 CAMERA_RESET_KEY :: rl.KeyboardKey.R
 
 // poll_camera_keys is the held-key part of `Camera_Input` (raylib; not unit-tested). Drag and wheel are the shell's.
+// Interim like `poll_actions`: `route` replaces it.
 poll_camera_keys :: proc() -> (keys: bit_set[Camera_Key], reset: bool) {
 	for k in Camera_Key {
 		if rl.IsKeyDown(CAMERA_KEYS[k]) {
@@ -74,20 +106,30 @@ poll_camera_keys :: proc() -> (keys: bit_set[Camera_Key], reset: bool) {
 // triggers it. A new `Action` without a name does not compile.
 @(rodata)
 ACTION_NAMES := [Action]string {
-	.Next_Transition = "Tab",
-	.Prev_Transition = "ShiftTab",
-	.Play_Selected   = "Enter",
-	.Arrive          = "N",
-	.Back            = "Esc",
-	.Toggle_Play     = "Space",
-	.Speed_Down      = "[",
-	.Speed_Up        = "]",
-	.Toggle_Loop     = "L",
-	.Toggle_Mirror   = "M",
-	.Toggle_Swap     = "S",
-	.Toggle_Style    = "V",
-	.Cycle_Theme     = "T",
-	.Cycle_Ghost     = "G",
+	.Next_Transition   = "Tab",
+	.Prev_Transition   = "ShiftTab",
+	.Play_Selected     = "Enter",
+	.Arrive            = "N",
+	.Back              = "Esc",
+	.Toggle_Play       = "Space",
+	.Speed_Down        = "[",
+	.Speed_Up          = "]",
+	.Toggle_Loop       = "L",
+	.Toggle_Mirror     = "M",
+	.Toggle_Swap       = "S",
+	.Toggle_Style      = "V",
+	.Cycle_Theme       = "T",
+	.Cycle_Ghost       = "G",
+	.Toggle_Panel      = "P",
+	.Focus_Search      = "CtrlF",
+	.History_Back      = "AltLeft",
+	.History_Forward   = "AltRight",
+	.Camera_Preset_N   = "1",
+	.Camera_Preset_E   = "2",
+	.Camera_Preset_S   = "3",
+	.Camera_Preset_W   = "4",
+	.Camera_Preset_Top = "5",
+	.Toggle_Help       = "F1",
 }
 
 // actions_from_names parses a comma-separated list of `ACTION_NAMES` ("M,S,Tab"; "" = none). `ok` is false for an
