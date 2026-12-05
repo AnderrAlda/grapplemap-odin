@@ -287,7 +287,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			released = rl.IsMouseButtonReleased(.LEFT),
 		}
 		wheel := rl.GetMouseWheelMove()
-		if focus.help_open && !hud.captures && !panel.captures {
+		if focus.help_open && !hud.captures && !(panel.open && panel.captures) {
 			// The open help captures the mouse: the camera, the panel and the HUD see none of it. A press that began
 			// on the HUD or the panel before F1 keeps its owner until the release (masking it mid-drag would send the
 			// scrub slider to 0).
