@@ -716,15 +716,15 @@ test_preview :: proc(t: ^testing.T) {
 	live, _ := v.playing.?
 	before := core.timed_elapsed(&live, &g)
 
-	// A node: its stored pose, mirrored like the scene; the live step goes on underneath.
-	v.mirror = true
+	// A node: its stored pose, mirrored and swapped like the scene; the live step goes on underneath.
+	v.mirror, v.swap = true, true
 	testing.expect(t, viewer_set_preview(&v, &g, core.Entity_Node{3}) == nil)
 	got := viewer_update(&v, &g, 0.05)
-	testing.expect(t, bits(got) == bits(core.mirror(g.nodes[3].position)))
+	testing.expect(t, bits(got) == bits(core.swap_players(core.mirror(g.nodes[3].position))))
 	live, _ = v.playing.?
 	testing.expect(t, core.timed_elapsed(&live, &g) > before, "the live playback advanced")
 	testing.expect(t, v.node.node == 0)
-	v.mirror = false
+	v.mirror, v.swap = false, false
 
 	// A step: its own looping playback at the current speed; setting it again keeps it going.
 	testing.expect(t, viewer_set_preview(&v, &g, core.Step{2, false}) == nil)
@@ -751,4 +751,61 @@ test_preview :: proc(t: ^testing.T) {
 	got = viewer_update(&v, &g, 0.05)
 	testing.expect(t, bits(got) == bits(core.chase(chaser, target, 0.05)))
 	testing.expect(t, v.node.node == 0)
+}
+
+@(test)
+test_walk_arrival_chaser :: proc(t: ^testing.T) {
+	g := chain_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+
+	// A walk that ends in its first frame still snaps the chaser (no glide from a stale pose).
+	testing.expect(t, viewer_goto(&v, &g, core.Entity_Node{1}) == nil)
+	p, _ := v.playing.?
+	start := core.timed_at(&p, &g)
+	viewer_update(&v, &g, 1)
+	testing.expect(t, !v.walking && v.node.node == 1)
+	testing.expect(t, bits(v.chaser) == bits(start), "snapped to the walk's first target")
+
+	// A later arrival chases on: no snap to the arrival pose.
+	testing.expect(t, viewer_goto(&v, &g, core.Step{2, false}) == nil)
+	viewer_update(&v, &g, 0.01)
+	dt := 0.03
+	for v.walking {
+		prev := v.chaser
+		p, _ = v.playing.?
+		target := core.timed_at(&p, &g)
+		viewer_update(&v, &g, dt)
+		if !v.walking {
+			testing.expect(
+				t,
+				bits(v.chaser) == bits(core.chase(prev, target, dt)),
+				"arrival keeps chasing",
+			)
+		}
+	}
+	testing.expect(t, v.node.node == 2 && v.path[0].step == core.Step{2, false})
+}
+
+@(test)
+test_goto_error_mid_walk :: proc(t: ^testing.T) {
+	g := chain_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	testing.expect(t, viewer_goto(&v, &g, core.Entity_Node{3}) == nil)
+	testing.expect(t, into_step(&v, &g, 1))
+	before, _ := v.playing.?
+	testing.expect(t, viewer_goto(&v, &g, core.Entity_Node{CHAIN_NODES}) != nil)
+	after, ok := v.playing.?
+	testing.expect(
+		t,
+		ok && v.walking && v.node.node == 0,
+		"an invalid target does not complete the step",
+	)
+	testing.expect(
+		t,
+		after.i == before.i && after.how_far == before.how_far && after.segment == before.segment,
+	)
 }

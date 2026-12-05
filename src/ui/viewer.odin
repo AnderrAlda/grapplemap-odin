@@ -201,21 +201,22 @@ arrive :: proc(v: ^Viewer, g: ^core.Graph) -> core.Error {
 	return nil
 }
 
-// arrive_walk is the automatic arrival at the end of a walk (plan #283 decision 1): at `node`'s last exit, then the
-// pending transition plays as Enter plays it. The chaser is kept: the walk's end pose is the node's, and the pending
-// step starts there, so there is nothing to snap.
+// arrive_walk is the automatic arrival at the end of a walk (plan #283 decision 1): at the last step's exit, then the
+// pending transition plays as Enter plays it. The chaser is kept as it was: the walk's end pose is the node's, and
+// the pending step starts there, so there is nothing to snap (and a chaser still to be snapped, e.g. a walk that ends
+// in its first frame, still snaps).
 @(private = "file")
 arrive_walk :: proc(v: ^Viewer, g: ^core.Graph) -> core.Error {
 	pending := v.pending
+	chaser_valid := v.chaser_valid
+	defer v.chaser_valid = chaser_valid
 	v.node = core.step_exit(g, v.path[v.path_len - 1])
 	stop_playing(v)
-	v.chaser_valid = true
 	rebuild_options(v, g) or_return
 	if r, ok := pending.?; ok {
 		select(v, r.step)
 		v.path[0] = r
 		start_playing(v, g, 1, false) or_return
-		v.chaser_valid = true
 	}
 	return nil
 }
@@ -314,7 +315,8 @@ viewer_goto :: proc(v: ^Viewer, g: ^core.Graph, target: core.Named_Entity) -> co
 // viewer_set_preview draws `target` instead of the live state without navigating (spec phase 5, "Preview"): a node
 // in its stored pose, a step looping at the current speed. nil clears it. Setting the target already shown keeps
 // its animation going. The live playback, the walk and the chaser go on underneath: the chaser keeps tracking the
-// live target, so clearing the preview shows the live state with no glide back.
+// live target, so clearing the preview shows the live state with no glide back. A previewed step plays even while
+// the live state is paused: Space pauses the live playback, not the preview.
 viewer_set_preview :: proc(
 	v: ^Viewer,
 	g: ^core.Graph,
