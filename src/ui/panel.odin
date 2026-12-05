@@ -72,16 +72,22 @@ panel_layout :: proc(screen_w, screen_h: f32, open: bool) -> (l: Panel_Layout) {
 		return
 	}
 	pw := min(f32(PANEL_WIDTH), sw)
-	l.panel = {0, 0, pw, sh}
-	th := min(f32(PANEL_TAB_HEIGHT), sh)
+	l.overlay = sw - pw < SCENE_MIN_WIDTH
+	// Overlaying the scene, the panel stops above the HUD's bar and tip line so Play, the slider and the keys stay usable
+	// (#296). Beside the scene the HUD sits in the scene's own rect, so the panel keeps the full height.
+	ph := sh
+	if l.overlay {
+		ph = max(sh - HUD_BAR_HEIGHT - HUD_TIP_HEIGHT, 0)
+	}
+	l.panel = {0, 0, pw, ph}
+	th := min(f32(PANEL_TAB_HEIGHT), ph)
 	l.tabs = {0, 0, pw, th}
 	l.body = {
 		PANEL_PAD,
 		th + PANEL_PAD,
 		max(pw - 2 * PANEL_PAD, 0),
-		max(sh - th - 2 * PANEL_PAD, 0),
+		max(ph - th - 2 * PANEL_PAD, 0),
 	}
-	l.overlay = sw - pw < SCENE_MIN_WIDTH
 	if !l.overlay {
 		l.scene = {pw, 0, sw - pw, sh}
 	}
