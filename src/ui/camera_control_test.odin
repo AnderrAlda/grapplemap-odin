@@ -72,6 +72,11 @@ test_preset_shortest_turn :: proc(t: ^testing.T) {
 	c.orientation.x = -3.0
 	camera_preset_start(&e2, c, .W) // target 3π/2 ≡ -π/2: delta from -3.0 is +? shortest
 	testing.expect(t, abs(e2.to_yaw - e2.from_yaw) <= core.PI, "never more than half a turn")
+	testing.expect(
+		t,
+		abs(e2.to_yaw + core.PI / 2) < 1e-12,
+		"-3.0 to W (3π/2 ≡ -π/2) turns +1.43",
+	)
 }
 
 @(test)
@@ -121,4 +126,57 @@ test_preset_turn_across_wrap :: proc(t: ^testing.T) {
 	c.orientation.x = -3.0
 	camera_preset_start(&e, c, .S) // target π: -3.0 -> -π is -0.14 (not +6.14)
 	testing.expect(t, abs(e.to_yaw + core.PI) < 1e-12, "down through -π")
+}
+
+@(test)
+test_ease_yaw_progress_is_monotonic_without_overshoot :: proc(t: ^testing.T) {
+	for p in ([]Camera_Preset{.N, .E, .S, .W}) {
+		for start in ([]f64{-3.0, -1.0, 0.3, 3.0}) {
+			c := render.camera_default(50)
+			c.orientation.x = start
+			e: Camera_Ease
+			camera_preset_start(&e, c, p)
+			dir := 1.0 if e.to_yaw >= start else -1.0
+			prev := start
+			for _ in 0 ..< 40 {
+				camera_ease_step(&e, &c, CAMERA_PRESET_SECONDS / 30)
+				x := c.orientation.x
+				testing.expectf(
+					t,
+					(x - prev) * dir >= -1e-12,
+					"%v from %v: went back (%v -> %v)",
+					p,
+					start,
+					prev,
+					x,
+				)
+				testing.expectf(
+					t,
+					(x - e.to_yaw) * dir <= 1e-12,
+					"%v from %v: overshoot %v",
+					p,
+					start,
+					x,
+				)
+				prev = x
+			}
+			testing.expect(t, !e.active)
+			testing.expect_value(t, c.orientation.x, prev)
+		}
+	}
+}
+
+@(test)
+test_top_during_ease_keeps_the_target_yaw :: proc(t: ^testing.T) {
+	c := render.camera_default(50)
+	e: Camera_Ease
+	camera_preset_start(&e, c, .E)
+	target := e.to_yaw
+	camera_ease_step(&e, &c, CAMERA_PRESET_SECONDS / 2) // yaw is half way
+	camera_preset_start(&e, c, .Top)
+	testing.expect(
+		t,
+		abs(e.to_yaw - target) < 1e-12,
+		"Top ends on the yaw the E ease was heading to",
+	)
 }

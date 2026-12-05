@@ -192,8 +192,7 @@ hud_option_text :: proc(g: ^core.Graph, s: core.Step) -> string {
 	return fmt.tprintf("t%d  %s", s.seq, c)
 }
 
-// TODO(#282): the phase 5 keys are listed though their owners (#281-#284) are not wired yet; #282 shortens the
-// hint line and moves the full list to the help overlay.
+// ACTION_HINTS name each action in the help overlay (`help_sections`) and, for `HINT_ACTIONS`, in the hint line.
 @(rodata)
 ACTION_HINTS := [Action]string {
 	.Next_Transition   = "next",
@@ -222,7 +221,7 @@ ACTION_HINTS := [Action]string {
 	.Toggle_Help       = "help",
 }
 
-// MODIFIER_LABELS prefix a binding's key in the hint line ("Ctrl+F").
+// MODIFIER_LABELS prefix a binding's key in the hint line and the help overlay ("Ctrl+F").
 @(rodata)
 MODIFIER_LABELS := [Modifier]string {
 	.Shift = "Shift+",
@@ -230,7 +229,7 @@ MODIFIER_LABELS := [Modifier]string {
 	.Alt   = "Alt+",
 }
 
-// key_label names a bound key for the hint line.
+// key_label names a bound or camera key for the hint line and the help overlay.
 key_label :: proc(k: rl.KeyboardKey) -> string {
 	#partial switch k {
 	case .TAB:
@@ -279,30 +278,49 @@ key_label :: proc(k: rl.KeyboardKey) -> string {
 		return "5"
 	case .F1:
 		return "F1"
+	case .UP:
+		return "Up"
+	case .DOWN:
+		return "Down"
+	case .HOME:
+		return "Home"
+	case .END:
+		return "End"
+	case .R:
+		return "R"
 	}
 	return "?"
 }
 
-// hud_hints is the one-line key tooltip, built from `BINDINGS` so it never drifts from them. Without the modern
-// path (`modern_available` false) the `MODERN_ONLY_ACTIONS` are left out: their keys do nothing.
-hud_hints :: proc(modern_available: bool) -> string {
+// HINT_ACTIONS are the keys the hint line shows; the rest live in the help overlay. The help key itself is
+// `HINT_HELP`.
+HINT_ACTIONS :: bit_set[Action] {
+	.Next_Transition,
+	.Play_Selected,
+	.Arrive,
+	.Back,
+	.Toggle_Play,
+	.Toggle_Panel,
+}
+HINT_HELP :: "F1/? help"
+
+// hud_hints is the one-line key tooltip: the essentials from `BINDINGS` (so they never drift from them) and
+// `HINT_HELP`.
+hud_hints :: proc() -> string {
 	b := strings.builder_make(context.temp_allocator)
-	first := true
 	for bind in BINDINGS {
-		if bind.action in MODERN_ONLY_ACTIONS && !modern_available {
+		if bind.action not_in HINT_ACTIONS {
 			continue
 		}
-		if !first {
-			strings.write_string(&b, "   ")
-		}
-		first = false
 		for m in bind.mods {
 			strings.write_string(&b, MODIFIER_LABELS[m])
 		}
 		strings.write_string(&b, key_label(bind.key))
 		strings.write_byte(&b, ' ')
 		strings.write_string(&b, ACTION_HINTS[bind.action])
+		strings.write_string(&b, "   ")
 	}
+	strings.write_string(&b, HINT_HELP)
 	return strings.to_string(b)
 }
 
@@ -314,7 +332,7 @@ hud_draw :: proc(font: rl.Font, v: ^Viewer, g: ^core.Graph, l: Hud_Layout, m: Mo
 	draw_text_fit(font, hud_caption_text(v, g), l.caption, HUD_TEXT_COLOR)
 	panel(l.bar)
 	panel(l.tip)
-	draw_text_fit(font, hud_hints(v.modern_available), l.tip, HUD_TEXT_DISABLED_COLOR)
+	draw_text_fit(font, hud_hints(), l.tip, HUD_TEXT_DISABLED_COLOR)
 
 	_, playing := v.playing.?
 	label := "Pause" if playing && !v.paused else "Play"

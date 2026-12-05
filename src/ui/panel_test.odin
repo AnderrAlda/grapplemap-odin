@@ -82,6 +82,29 @@ test_panel_layout :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_panel_overlay_ends_above_the_hud_bar :: proc(t: ^testing.T) {
+	l := panel_layout(800, 500, true)
+	testing.expect(t, l.overlay)
+	h := hud_layout(l.scene)
+	testing.expect(t, l.panel.y + l.panel.h <= h.bar.y, "panel above the bar")
+	testing.expect(t, l.body.y + l.body.h <= l.panel.y + l.panel.h, "body inside the panel")
+	testing.expect(
+		t,
+		!rect_contains(l.panel, {h.play.x + 1, h.play.y + 1}),
+		"Play stays clickable",
+	)
+	// Beside the scene the panel keeps the whole height.
+	wide := panel_layout(1280, 720, true)
+	testing.expect_value(t, wide.panel.h, f32(720))
+	for size in ([][2]f32{{200, 100}, {400, 30}, {0, 0}}) {
+		s := panel_layout(size.x, size.y, true)
+		for r in ([]Rect{s.panel, s.tabs, s.body}) {
+			testing.expectf(t, r.w >= 0 && r.h >= 0, "negative rect %v at %v", r, size)
+		}
+	}
+}
+
+@(test)
 test_wrap_text :: proc(t: ^testing.T) {
 	lines := wrap_text("aaa bbb ccc ddd", 8 * 7, fake_width, nil)
 	testing.expect_value(t, len(lines), 2)
