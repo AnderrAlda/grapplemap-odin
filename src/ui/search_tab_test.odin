@@ -144,7 +144,8 @@ test_search_refresh :: proc(t: ^testing.T) {
 	// A query with nothing to refine closes the dropdown (it would be invisible and eat the next Esc).
 	f.s.refine_open = true
 	search_remove_chip(&f.s, 0, .Include)
-	text_field_destroy(&f.s.field)
+	clear(&f.s.field.buf)
+	f.s.field.cursor = 0
 	type_text(&f, "mount")
 	testing.expect_value(t, search_refresh(&f.s, &f.idx), nil)
 	testing.expect_value(t, len(f.s.refs), 0)
@@ -255,9 +256,19 @@ test_search_layout :: proc(t: ^testing.T) {
 	testing.expect(t, l.results.y >= l.refine.y + l.refine.h)
 
 	for h in ([]f32{0, 10, 40, 90}) {
-		l = search_layout({8, 38, 200, h}, &f.s, &f.idx, fake_width, nil)
+		small := Rect{8, 38, 200, h}
+		l = search_layout(small, &f.s, &f.idx, fake_width, nil)
 		for r in ([]Rect{l.field, l.refine, l.dropdown, l.results}) {
 			testing.expectf(t, r.w >= 0 && r.h >= 0, "negative rect %v at h=%v", r, h)
+		}
+		for c in l.chips { 	// chips past the body are left out (they would sit over the HUD)
+			testing.expectf(
+				t,
+				c.layout.rect.y + c.layout.rect.h <= small.y + small.h,
+				"chip %v past h=%v",
+				c,
+				h,
+			)
 		}
 	}
 }

@@ -388,3 +388,98 @@ test_panel_history_push_scrolls_to_cursor :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.p.history_list.selected, 0)
 	testing.expect_value(t, f.p.history_list.scroll, 0)
 }
+
+@(test)
+test_panel_search_focus_rules :: proc(t: ^testing.T) {
+	p: Panel
+	panel_init(&p)
+	testing.expect_value(t, p.tab, Panel_Tab.Position) // start-up tab
+	testing.expect(t, !field_shown(&p))
+
+	// Ctrl+F or `/` with the panel closed: opens it on Search and focuses the field.
+	p.open = false
+	focus: Focus
+	panel_focus_search(&p, &focus)
+	testing.expect(t, p.open && p.tab == .Search && focus.field_focused)
+	testing.expect(t, field_shown(&p))
+
+	l := panel_layout(1280, 720, true)
+	in_body := Mouse_State {
+		pos     = {l.body.x + 10, l.body.y + 200},
+		pressed = true,
+	}
+	on_tabs := Mouse_State {
+		pos     = {l.tabs.x + 10, l.tabs.y + 5},
+		pressed = true,
+	}
+	in_scene := Mouse_State {
+		pos     = {800, 300},
+		pressed = true,
+	}
+	testing.expect(t, panel_field_focus(&p, l, {}, true, {}))
+	testing.expect(t, panel_field_focus(&p, l, in_body, true, {})) // chips, dropdown, list keep it (#287)
+	testing.expect(t, !panel_field_focus(&p, l, on_tabs, true, {}))
+	testing.expect(t, !panel_field_focus(&p, l, in_scene, true, {}))
+	testing.expect(t, panel_field_focus(&p, l, in_body, false, {focus_field = true})) // a click on the field
+	testing.expect(t, !panel_field_focus(&p, l, {}, true, {focus_field = false})) // a goto
+	p.tab = .History // another tab: never focused
+	testing.expect(t, !panel_field_focus(&p, l, {}, true, {focus_field = true}))
+	p.tab = .Search
+	p.open = false // collapsed: never focused
+	testing.expect(t, !panel_field_focus(&p, l, {}, true, {}))
+}
+
+@(test)
+test_panel_search_tab_goto :: proc(t: ^testing.T) {
+	f: Fixture
+	defer viewer_destroy(&f.v)
+	fixture_init(t, &f)
+	f.g.named_count = 1 // node 0 is named, node 1 anonymous: the first result is node 0
+	idx, err := core.search_index_build(&f.g)
+	testing.expect_value(t, err, nil)
+	defer core.search_index_destroy(&idx)
+	s: Search_State
+	search_state_init(&s)
+	defer search_state_destroy(&s)
+	ctx := Search_Context {
+		state = &s,
+		idx = &idx,
+		focused = true,
+		keys = {enter = true},
+		width = fake_width,
+	}
+	f.p.tab = .Search
+	c := position_content(&f.v, &f.g, f.l.body.w, fake_width, nil)
+	testing.expect_value(t, panel_update(&f.p, &f.v, &f.g, f.l, c, {}, 0, 0, &ctx), nil)
+	// Enter with no selection goes to the first result (node 0) and the panel switches to Position.
+	testing.expect_value(t, ctx.event.goto, core.Named_Entity(core.Entity_Node{0}))
+	testing.expect_value(t, ctx.event.focus_field, false)
+	testing.expect_value(t, f.p.tab, Panel_Tab.Position)
+	testing.expect(t, slice.equal(s.steps, []int{0, 1, 2}))
+
+	// The second click of a double click on the result lands on Position: it must not select the row under it.
+	pl := position_layout(f.l.body, c)
+	row := center(row_rect(pl.to_view, 1))
+	before := f.v.selected
+	fixture_update(
+		t,
+		&f,
+		{pos = row, down = true, pressed = true},
+		now = HUD_DOUBLE_CLICK_SECONDS / 2,
+	)
+	testing.expect_value(t, f.v.selected, before)
+	fixture_update(t, &f, {pos = row, released = true}, now = HUD_DOUBLE_CLICK_SECONDS / 2)
+	fixture_update(
+		t,
+		&f,
+		{pos = row, down = true, pressed = true},
+		now = 2 * HUD_DOUBLE_CLICK_SECONDS,
+	)
+	testing.expect_value(t, f.v.selected, c.to_rows[1])
+	fixture_update(t, &f, {pos = row, released = true}, now = 2 * HUD_DOUBLE_CLICK_SECONDS)
+
+	// The panel's tab bar has Search first.
+	tabs := tabs_layout(f.l.tabs, len(Panel_Tab))
+	click(t, &f, center(tabs[0]))
+	testing.expect_value(t, f.p.tab, Panel_Tab.Search)
+}

@@ -10,7 +10,7 @@ What exists or is decided today. Pieces that arrive later are marked with their 
 | `src` (`main`) | entry point: `App_State`, args, tracking allocator (`src/main.odin`); window and viewer loop (`src/viewer_app.odin`) | viewer (phase 3, modern look phase 4) |
 | `src/core` | data model, `GrappleMap.txt` parser, graph, transforms, interpolation, playback. No raylib, no file system: parsers take `[]byte`/`string` (`src/core/CLAUDE.md`) | 2 |
 | `src/render` | draws `core` structures read-only, never mutates them: the reference path and the modern SDF path ([Render paths](#render-paths); `src/render/CLAUDE.md`) | 3, 4 |
-| `src/ui` | viewer logic (`Viewer`: transitions, playback, arrive/back, mirror/swap), key bindings and camera controls as data, hand-drawn HUD (widgets, bar, caption) and the side panel (Position tab: description, tags, transition lists; History tab: visited nodes, back/forward), walks and the history and the bundled font; logic separated from drawing (`src/ui/CLAUDE.md`) | 3+ |
+| `src/ui` | viewer logic (`Viewer`: transitions, playback, arrive/back, mirror/swap), key bindings and camera controls as data, hand-drawn HUD (widgets, bar, caption) and the side panel (Search tab: field, tag chips, refinements, results with preview and goto; Position tab: description, tags, transition lists; History tab: visited nodes, back/forward), walks and the history and the bundled font; logic separated from drawing (`src/ui/CLAUDE.md`) | 3+ |
 | `src/editor` | editing of our own graph (own JSON format, [ADR 0005](adr/0005-json-format.md)), commands with undo/redo (`src/editor/CLAUDE.md`) | 6 |
 
 ```
@@ -41,7 +41,7 @@ GrappleMap.txt (bytes) ──► parser ──► graph (arena) ──► transf
    The original's axes are used as-is, with no swap or flip ([ADR 0004](adr/0004-axes-and-units.md)); how the
    body is drawn is [ADR 0006](adr/0006-body-rendering.md).
 6. **Viewer** (phase 3): `main` (`src/viewer_app.odin`) owns the window and the frame loop; per frame it feeds the
-   keyboard (`gather_frame_input`) to `ui.route` (phase 5 focus routing, ADR 0009 d3), whose actions go to `ui.viewer_apply` or, for `ui.SHELL_ACTIONS`, to the shell's `shell_apply`; the mouse and the routed camera keys go to `ui.camera_apply` (a drag, an arrow or `R` first cancels any running preset ease, `ui.camera_ease_cancel`; a preset key pressed that frame then starts its `ui.Camera_Ease`, which `ui.camera_ease_step` advances after `camera_apply`; while the help overlay is open the mouse does not reach the scene, the panel or the HUD), then the panel's mouse (`ui.panel_update`; the scene is drawn in the panel's `scene` rect through the GL viewport, laid out in screen units and set in render pixels) and the HUD's mouse
+   keyboard (`gather_frame_input`) to `ui.route` (phase 5 focus routing, ADR 0009 d3), whose actions go to `ui.viewer_apply` or, for `ui.SHELL_ACTIONS`, to the shell's `shell_apply`; the mouse and the routed camera keys go to `ui.camera_apply` (a drag, an arrow or `R` first cancels any running preset ease, `ui.camera_ease_cancel`; a preset key pressed that frame then starts its `ui.Camera_Ease`, which `ui.camera_ease_step` advances after `camera_apply`; while the help overlay is open the mouse does not reach the scene, the panel or the HUD), then the panel's mouse (`ui.panel_update`, with the Search tab's keys in a `ui.Search_Context`; after it `ui.panel_field_focus` settles the field's focus, `ui.viewer_set_preview` gets the tab's preview target every frame it is shown (nil otherwise) and a result's goto goes to `ui.viewer_goto`; the scene is drawn in the panel's `scene` rect through the GL viewport, laid out in screen units and set in render pixels) and the HUD's mouse
    (`ui.hud_update`, same `viewer_apply`/`viewer_scrub*` path), then `ui.viewer_update(dt)` returns the position to show, `render.camera_follow` smooths the camera and
    `render.modern_draw_scene` (default; V toggles) or `render.draw_scene` (reference, and the fallback if the modern path fails to init) draws it, and `ui.hud_draw`, `ui.panel_draw` and, while `Focus.help_open`, `ui.help_draw` draw the HUD, the panel and the help overlay on top. `ui` holds the logic (no drawing); `render` never knows the viewer.
    Debug builds only: `--actions M,S,Tab` replays `ui.ACTION_NAMES` on the first frame through `ui.route` (`Frame_Input.scripted`), the keys' path, and
@@ -86,7 +86,9 @@ ADR 0008: the numbers keep changing, the ADR records decisions.
 - **Graph in an arena** (`core:mem/virtual`): built once per load, freed in one go. Inside it, references are
   indices into slices, never pointers, so the graph can be copied, serialized and checked without fix-ups.
 - **Search index** (`core.Search_Index`, phase 5): built by `search_index_build` after `load_graph` in a few blocks of
-  the caller's allocator, owned by the caller (`search_index_destroy`); it refers to nodes and edges by index.
+  the caller's allocator, owned by the caller (`search_index_destroy`); it refers to nodes and edges by index. The viewer
+  (`run_viewer`) builds it once after the window opens and keeps it for the whole session; the Search tab's
+  `ui.Search_State` holds the results of the current query in its own allocator, recomputed only when the query changes.
 - **Per frame**: `context.temp_allocator`, emptied with `free_all` at the end of each frame.
 - **Leaks**: debug builds wrap the default allocator in `mem.Tracking_Allocator` and report leaks at exit
   (`TRACK_LEAKS :: ODIN_DEBUG`, `src/main.odin:13,28-45`); tests run under the tracking allocator of `core:testing`

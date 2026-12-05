@@ -39,8 +39,8 @@ Frame_Input :: struct {
 	scripted:     []Action,
 }
 
-// Focus is who owns the keys between frames. The search field and the help overlay arrive with #281/#282; until then
-// the shell passes `field_available = false` and `field_focused` stays false.
+// Focus is who owns the keys between frames: the search field (the panel's Search tab, #284) and the help overlay.
+// The viewer always passes `field_available = true`; `panel_field_focus` drops the focus of a field not shown.
 Focus :: struct {
 	field_focused: bool,
 	help_open:     bool,

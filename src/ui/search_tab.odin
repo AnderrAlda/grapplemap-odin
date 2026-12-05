@@ -243,7 +243,7 @@ search_layout :: proc(
 	l.field = take(body, bottom, &y, SEARCH_FIELD_HEIGHT)
 	chips := make([dynamic]Search_Chip, context.temp_allocator)
 	x, line_y := body.x, y
-	for kind in Chip_Kind {
+	chip_loop: for kind in Chip_Kind {
 		tags := s.include[:] if kind == .Include else s.exclude[:]
 		for t, i in tags {
 			c := chip_layout(idx.tags[t], kind, x, line_y, width, data)
@@ -252,7 +252,9 @@ search_layout :: proc(
 				c = chip_layout(idx.tags[t], kind, x, line_y, width, data)
 			}
 			if line_y + WIDGET_CHIP_HEIGHT > bottom {
-				break // past the body: neither drawn nor clickable (over the HUD)
+				// Past the body: neither drawn nor clickable (it would sit over the HUD). Known limitation: such a
+				// chip still filters but can't be seen or removed until the panel is taller (very short windows only).
+				break chip_loop
 			}
 			if c.rect.w > body.w {
 				c.rect.w = max(body.w, 0)
