@@ -88,9 +88,10 @@ GATHER_KEYS := []rl.KeyboardKey {
 // gather_frame_input reads one frame of keyboard input for `ui.route` (raylib; not unit-tested). Modifiers are left
 // or right; the presses all carry the modifiers held this frame. The field's arrows, Backspace and Delete also report
 // the OS key repeat (a held Backspace keeps deleting), except with Alt held: a held Alt+← must not walk the whole
-// history. Slices are in the temp allocator.
+// history. The clipboard is read only for Ctrl+V while the search field is focused (`field_focused`, last frame's
+// focus): nothing else uses it (#295). Slices are in the temp allocator.
 @(private = "file")
-gather_frame_input :: proc() -> (f: ui.Frame_Input) {
+gather_frame_input :: proc(field_focused: bool) -> (f: ui.Frame_Input) {
 	if rl.IsKeyDown(.LEFT_SHIFT) || rl.IsKeyDown(.RIGHT_SHIFT) {
 		f.mods += {.Shift}
 	}
@@ -141,7 +142,7 @@ gather_frame_input :: proc() -> (f: ui.Frame_Input) {
 		}
 	}
 	f.camera_reset = rl.IsKeyPressed(ui.CAMERA_RESET_KEY)
-	if .Ctrl in f.mods && rl.IsKeyPressed(.V) {
+	if field_focused && .Ctrl in f.mods && rl.IsKeyPressed(.V) {
 		if c := rl.GetClipboardText(); c != nil {
 			f.paste = strings.clone_from_cstring(c, context.temp_allocator)
 		}
@@ -167,9 +168,9 @@ preset_for_action :: proc(a: ui.Action) -> (p: ui.Camera_Preset, ok: bool) {
 	return {}, false
 }
 
-// shell_apply runs one of `ui.SHELL_ACTIONS`: the panel toggle and the camera presets are wired; `Toggle_Help` needs
-// nothing (`route` already toggled `Focus.help_open`, which the frame draws); the search focus arrives with #284.
-// Without a panel there is no search field either (`route` gets `field_available = false`). A preset is returned,
+// shell_apply runs one of `ui.SHELL_ACTIONS`: the panel toggle, the search focus (opens the panel on Search) and the
+// camera presets; `Toggle_Help` needs nothing (`route` already toggled `Focus.help_open`, which the frame draws). A
+// preset is returned,
 // not started: the frame starts it after its input cancelled any running ease, so a held arrow or a drag does not
 // swallow the key press.
 @(private = "file")
@@ -185,9 +186,10 @@ shell_apply :: proc(
 		panel.open = !panel.open
 		if !panel.open {
 			focus.field_focused = false // ADR 0009 d3: the field loses focus when the panel collapses
+			panel.captures = false // a stale capture would come back if the panel reopens under the help (#302)
 		}
 	case .Focus_Search:
-	// TODO(#284): open the panel on the Search tab; `route` then focuses its field.
+		ui.panel_focus_search(panel, focus)
 	case .Camera_Preset_N,
 	     .Camera_Preset_E,
 	     .Camera_Preset_S,
@@ -239,6 +241,16 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		render.hot_reload_init(&hot, render.HOT_RELOAD_SHADER_DIR, rl.GetTime())
 	}
 
+	search_idx, idx_err := core.search_index_build(g)
+	if idx_err != nil {
+		fmt.eprintln(format_load_error(idx_err, context.temp_allocator))
+		return EXIT_LOAD_ERROR
+	}
+	defer core.search_index_destroy(&search_idx)
+	search: ui.Search_State
+	ui.search_state_init(&search)
+	defer ui.search_state_destroy(&search)
+
 	codepoints := ui.font_codepoints(g)
 	defer delete(codepoints)
 	font := ui.font_load(codepoints, rl.GetWindowScaleDPI().y)
@@ -262,11 +274,11 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 	for !rl.WindowShouldClose() {
 		dt := f64(rl.GetFrameTime())
 
-		keys := gather_frame_input()
+		keys := gather_frame_input(focus.field_focused)
 		if frame == 0 {
 			keys.scripted = scripted
 		}
-		routed := ui.route(focus, keys, false)
+		routed := ui.route(focus, keys, true) // there is always a panel; `panel_field_focus` hides an unshown field
 		focus = routed.focus
 		pending_preset: Maybe(ui.Camera_Preset)
 		for a in routed.actions {
@@ -301,10 +313,51 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		pl := ui.panel_layout(screen_w, screen_h, panel.open)
 		layout := ui.hud_layout(pl.scene)
 		content: ui.Position_Content
+		search_ctx := ui.Search_Context {
+			state = &search,
+			idx = &search_idx,
+			focused = focus.field_focused,
+			keys = {
+				text = routed.text,
+				up = routed.field_up,
+				down = routed.field_down,
+				enter = routed.field_enter,
+				esc = routed.field_esc,
+			},
+			width = ui.measure_text,
+			data = &font,
+		}
 		if panel.open {
 			content = ui.position_content(&v, g, pl.body.w, ui.measure_text, &font)
-			if err := ui.panel_update(&panel, &v, g, pl, content, mouse, wheel, rl.GetTime());
-			   err != nil {
+			if err := ui.panel_update(
+				&panel,
+				&v,
+				g,
+				pl,
+				content,
+				mouse,
+				wheel,
+				rl.GetTime(),
+				&search_ctx,
+			); err != nil {
+				fmt.eprintln(format_load_error(err, context.temp_allocator))
+			}
+		}
+		focus.field_focused = ui.panel_field_focus(
+			&panel,
+			pl,
+			mouse,
+			focus.field_focused,
+			search_ctx.event,
+		)
+		search_ctx.focused = focus.field_focused
+		// The preview follows the Search tab every frame (the same target keeps its animation); a goto clears it first.
+		preview := search_ctx.event.preview if ui.field_shown(&panel) else nil
+		if err := ui.viewer_set_preview(&v, g, preview); err != nil {
+			fmt.eprintln(format_load_error(err, context.temp_allocator))
+		}
+		if target, ok := search_ctx.event.goto.?; ok {
+			if err := ui.viewer_goto(&v, g, target); err != nil {
 				fmt.eprintln(format_load_error(err, context.temp_allocator))
 			}
 		}
@@ -393,7 +446,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		}
 		rlgl.Viewport(0, 0, w, h)
 		ui.hud_draw(font, &v, g, layout, hud_mouse)
-		ui.panel_draw(font, &panel, &v, g, pl, content, mouse)
+		ui.panel_draw(font, &panel, &v, g, pl, content, mouse, &search_ctx)
 		if focus.help_open {
 			ui.help_draw(font, ui.help_sections(v.modern_available), screen_w, screen_h)
 		}

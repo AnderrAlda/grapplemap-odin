@@ -9,6 +9,7 @@ import rl "vendor:raylib"
 
 HELP_TITLE :: "Help - Esc, F1 or ? to close"
 HELP_ALIAS_LABEL :: "F1 or ?"
+HELP_SEARCH_ALIAS :: " or /" // after the Focus_Search binding: "Ctrl+F or /"
 HELP_KEY_GAP :: 24 // between the key column and the text column
 HELP_SCRIM_COLOR :: rl.Color{0, 0, 0, 140}
 HELP_HEADING_COLOR :: rl.Color{64, 130, 220, 255}
@@ -82,8 +83,8 @@ CAMERA_KEY_HELP := [Camera_Key]string {
 
 HELP_RESET_TEXT :: "reset the view"
 
-// HELP_MOUSE_ROWS are the mouse gestures that work today; the ones of Search and the mini-map come with their own
-// issues.
+// HELP_MOUSE_ROWS are the mouse gestures that work today (the field's ↑/↓ and Enter ride along with the search rows:
+// they are not bindings); the mini-map's come with its issue.
 @(rodata)
 HELP_MOUSE_ROWS := []Help_Row {
 	{"Drag", "orbit the camera"},
@@ -93,6 +94,10 @@ HELP_MOUSE_ROWS := []Help_Row {
 	{"Double-click a panel row", "play it"},
 	{"Panel tabs", "switch tab"},
 	{"History entry or its arrows", "jump there"},
+	{"Hover a search result", "preview it (Up/Down in the field too)"},
+	{"Click a search result", "go there (Enter in the field too)"},
+	{"Refine + or -", "add an include or exclude tag chip"},
+	{"A chip's x", "remove it"},
 }
 
 // binding_keys is a binding's key with its modifiers ("Shift+Tab"); the help toggle shows its typed alias too.
@@ -105,6 +110,9 @@ binding_keys :: proc(b: Binding) -> string {
 	strings.write_string(&sb, key_label(b.key))
 	if b.action == .Toggle_Help {
 		return HELP_ALIAS_LABEL
+	}
+	if b.action == .Focus_Search {
+		strings.write_string(&sb, HELP_SEARCH_ALIAS)
 	}
 	return strings.to_string(sb)
 }

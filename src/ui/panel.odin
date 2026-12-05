@@ -5,9 +5,9 @@ import "core:fmt"
 import "core:strings"
 import rl "vendor:raylib"
 
-// The side panel (plan #281, docs/specs/phase-5-ux.md, ADR 0009): a column on the left with tabs. Position (the
-// node's description, tags and its two transition lists) and History (#283: the visited nodes, newest first, with
-// back/forward buttons); Search (#284) adds its `Panel_Tab` value. Layout, content and update are pure (tested
+// The side panel (plan #281, docs/specs/phase-5-ux.md, ADR 0009): a column on the left with tabs. Search (#284,
+// `search_tab.odin`), Position (the node's description, tags and its two transition lists) and History (#283: the
+// visited nodes, newest first, with back/forward buttons). Layout, content and update are pure (tested
 // without a window); only `panel_draw` uses raylib. Everything is in screen units. Arrows in the rows are ASCII (`<-`,
 // `->`): the font atlas holds no U+2190.
 
@@ -32,13 +32,16 @@ DESC_TAGS_PREFIX :: "tags:"
 PANEL_HISTORY_BACK_LABEL :: "<- Back"
 PANEL_HISTORY_FORWARD_LABEL :: "Forward ->"
 
+// Tab order as in the spec (Search · Position · History); the panel starts on Position (`panel_init`).
 Panel_Tab :: enum {
+	Search,
 	Position,
 	History,
 }
 
 @(rodata)
 PANEL_TAB_LABELS := [Panel_Tab]string {
+	.Search   = "Search",
 	.Position = "Position",
 	.History  = "History",
 }
@@ -62,6 +65,7 @@ Panel :: struct {
 panel_init :: proc(p: ^Panel) {
 	p^ = {
 		open          = true,
+		tab           = .Position,
 		from_list     = LIST_STATE_INIT,
 		to_list       = LIST_STATE_INIT,
 		seen_node     = -1,
@@ -275,6 +279,47 @@ row_of :: proc(rows: []int, option: int) -> int {
 	return -1
 }
 
+// field_shown: the search field is on screen (panel open on Search; the help overlay does not count, ADR 0009
+// amendment #287). A field not shown is never focused.
+field_shown :: proc(p: ^Panel) -> bool {
+	return p.open && p.tab == .Search
+}
+
+// panel_focus_search is `Focus_Search` (Ctrl+F, typed `/`): open the panel on Search and focus its field.
+panel_focus_search :: proc(p: ^Panel, focus: ^Focus) {
+	p.open = true
+	p.tab = .Search
+	focus.field_focused = true
+}
+
+// panel_field_focus is the field's focus at the end of a frame (plan #284 decision 9): `focused` after `route` and
+// the shell actions, overridden by the Search tab's `event`; a press outside the panel's body (the tabs, the scene,
+// the HUD) leaves the field; a field not shown is never focused.
+panel_field_focus :: proc(
+	p: ^Panel,
+	l: Panel_Layout,
+	m: Mouse_State,
+	focused: bool,
+	event: Search_Event,
+) -> bool {
+	f := event.focus_field.? or_else focused
+	if m.pressed && !rect_contains(l.body, m.pos) {
+		f = false
+	}
+	return f && field_shown(p)
+}
+
+// Search_Context is what the Search tab needs from the shell for one frame; `event` is filled by `panel_update`.
+Search_Context :: struct {
+	state:   ^Search_State,
+	idx:     ^core.Search_Index,
+	focused: bool, // after `route` and the shell actions
+	keys:    Search_Keys,
+	width:   proc(s: string, data: rawptr) -> f32,
+	data:    rawptr,
+	event:   Search_Event,
+}
+
 // panel_over is true when `pos` is over the open panel.
 panel_over :: proc(l: Panel_Layout, p: ^Panel, pos: [2]f32) -> bool {
 	return p.open && rect_contains(l.panel, pos)
@@ -291,7 +336,8 @@ panel_captures_mouse :: proc(l: Panel_Layout, p: ^Panel, pos: [2]f32) -> bool {
 // the viewer's selected option in whichever list holds it; when the node or the selection changed (Tab, a click in
 // the other list) that list scrolls to it. `c` is this frame's `position_content`. On the History tab the cursor's
 // row is highlighted (and scrolled to when it moves); a click on an entry or a button jumps
-// (`viewer_history_jump`, `History_Back`/`History_Forward`).
+// (`viewer_history_jump`, `History_Back`/`History_Forward`). On the Search tab `search_update` runs with `search`
+// (nil: the tab does nothing) and leaves its event in `search.event`; a `goto` switches to Position.
 panel_update :: proc(
 	p: ^Panel,
 	v: ^Viewer,
@@ -301,7 +347,11 @@ panel_update :: proc(
 	m: Mouse_State,
 	wheel: f32,
 	now: f64,
+	search: ^Search_Context = nil,
 ) -> core.Error {
+	if search != nil {
+		search.event = {}
+	}
 	if !p.open {
 		p.captures = false
 		return nil
@@ -317,6 +367,24 @@ panel_update :: proc(
 		p.tab = Panel_Tab(i)
 	}
 	switch p.tab {
+	case .Search:
+		if search != nil {
+			search.event = search_update(
+				search.state,
+				search.idx,
+				l.body,
+				search.focused,
+				search.keys,
+				m,
+				wheel,
+				now,
+				search.width,
+				search.data,
+			) or_return
+			if search.event.goto != nil {
+				p.tab = .Position
+			}
+		}
 	case .Position:
 		pl := position_layout(l.body, c)
 		if v.node.node != p.seen_node {
@@ -424,6 +492,7 @@ panel_draw :: proc(
 	l: Panel_Layout,
 	c: Position_Content,
 	m: Mouse_State,
+	search: ^Search_Context = nil,
 ) {
 	if !p.open {
 		return
@@ -437,6 +506,10 @@ panel_draw :: proc(
 	}
 	draw_tabs(font, tabs, labels[:], int(p.tab), m)
 	switch p.tab {
+	case .Search:
+		if search != nil {
+			search_draw(font, search.state, search.idx, g, l.body, search.focused, m)
+		}
 	case .Position:
 		pl := position_layout(l.body, c)
 		fit := int(pl.desc.h / PANEL_LINE_HEIGHT)
