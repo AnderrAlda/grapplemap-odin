@@ -353,6 +353,13 @@ test_minimap_update :: proc(t: ^testing.T) {
 	testing.expect_value(t, goto.?, core.Named_Entity(core.Entity_Node{11}))
 	testing.expect(t, !mm.captures)
 
+	// Click on the centre (index 0): nothing, even during a walk.
+	centre := [2]f32{1100, 600}
+	minimap_update(&mm, box, {pos = centre, down = true, pressed = true})
+	goto = minimap_update(&mm, box, {pos = centre, released = true})
+	testing.expect(t, goto == nil)
+	testing.expect_value(t, mm.hovered, 0)
+
 	// Click on empty space in the box.
 	empty := [2]f32{1010, 510}
 	minimap_update(&mm, box, {pos = empty, down = true, pressed = true})
@@ -385,4 +392,20 @@ test_minimap_update :: proc(t: ^testing.T) {
 	testing.expect_value(t, mm.hovered, -1)
 	testing.expect(t, !minimap_captures_mouse(&mm, Rect{}, on))
 	minimap_update(&mm, Rect{}, {pos = on, released = true})
+}
+
+// The lattice fallback of `fit_and_separate`: as many coincident nodes as it guarantees all end up apart and in the box,
+// the centre unmoved. The guarantee covers the DB's largest map.
+@(test)
+test_minimap_lattice_fallback :: proc(t: ^testing.T) {
+	testing.expect(t, MINIMAP_GAP_GUARANTEE >= MINIMAP_TEST_STAR_LEAVES + 1)
+	mm := minimap_init()
+	defer minimap_destroy(&mm)
+	mm.nodes = make([]int, MINIMAP_GAP_GUARANTEE)
+	mm.pos = make([][2]f64, MINIMAP_GAP_GUARANTEE)
+	for &n, i in mm.nodes {
+		n = i
+	}
+	fit_and_separate(mm.pos)
+	check_layout(t, &mm, 0)
 }

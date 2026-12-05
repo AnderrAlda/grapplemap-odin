@@ -15,7 +15,8 @@ MINIMAP_DEPTH :: 2
 MINIMAP_SIZE :: 220
 MINIMAP_MARGIN :: 12 // node centres stay this far inside the box
 MINIMAP_MIN_SCREEN :: 480 // the scene must be at least this wide and this high to show the mini-map
-MINIMAP_MIN_GAP :: 6 // the closest two node centres may be after the layout
+// The closest two node centres may be after the layout: a ring node never overlaps the (bigger) centre node.
+MINIMAP_MIN_GAP :: MINIMAP_CENTRE_RADIUS + MINIMAP_NODE_RADIUS
 MINIMAP_PICK_RADIUS :: 8
 MINIMAP_LAYOUT_BUDGET_MS :: 4 // relayout time of the largest DB neighbourhood, release build (measured in the PR)
 MINIMAP_ITERATIONS :: 60
@@ -27,6 +28,8 @@ MINIMAP_NODE_RADIUS :: 3
 MINIMAP_CENTRE_RADIUS :: 5
 MINIMAP_HOVER_RING_RADIUS :: 7
 MINIMAP_HOVER_RING_THICK :: 1.5
+MINIMAP_HOVER_RING_SEGMENTS :: 24
+MINIMAP_FULL_TURN_DEGREES :: 360
 MINIMAP_EDGE_THICK :: 1
 MINIMAP_ARROW_LENGTH :: 6
 MINIMAP_ARROW_HALF_WIDTH :: 3
@@ -37,6 +40,10 @@ MINIMAP_EDGE_COLOR :: rl.Color{96, 104, 124, 255}
 MINIMAP_PATH_COLOR :: HUD_TOGGLE_ON_COLOR
 MINIMAP_CENTRE_COLOR :: HUD_FILL_COLOR
 MINIMAP_HOVER_COLOR :: HUD_TEXT_COLOR
+
+// The lattice of `fit_and_separate`: points per side, and how many nodes always fit.
+MINIMAP_LATTICE_SIDE :: 2 * ((MINIMAP_SIZE / 2 - MINIMAP_MARGIN) / MINIMAP_MIN_GAP) + 1
+MINIMAP_GAP_GUARANTEE :: (MINIMAP_LATTICE_SIDE * MINIMAP_LATTICE_SIDE - 1) / 4
 
 // Start radius per BFS ring (ring 0 is the centre), unit-square units.
 @(rodata)
@@ -94,8 +101,9 @@ splitmix_signed :: proc(state: ^u64) -> f64 {
 // minimap_force_layout is Fruchterman–Reingold on a unit square: node 0 (the centre, `rings[0] == 0`) is pinned at
 // (0, 0); the others start on circles of radius `MINIMAP_RING_RADIUS[rings[i]]`, evenly spaced per ring in index
 // order, jittered by `seed`; `MINIMAP_ITERATIONS` steps with a linearly cooling step cap. `links` are pairs of node
-// indices (self-loops ignored). Pure and deterministic: no maps, no time, `sqrt` and the correctly rounded
-// `core.cr_sin`/`cr_cos` only. The result is in `allocator`.
+// indices (self-loops ignored). Preconditions: every `rings[i]` in `0 ..= MINIMAP_DEPTH`, and `links` in range.
+// Pure and deterministic: no maps, no time, `sqrt` and the correctly rounded `core.cr_sin`/`cr_cos` only. The
+// result is in `allocator`.
 minimap_force_layout :: proc(
 	rings: []int,
 	links: [][2]int,
@@ -168,9 +176,11 @@ minimap_force_layout :: proc(
 // fit_and_separate scales the unit layout (centre at (0, 0)) into the box keeping the aspect, the centre in the
 // middle; then pushes apart pairs closer than `MINIMAP_MIN_GAP` (bounded passes, the centre never moves) and clamps
 // into the box; any pair still too close is fixed by moving the later node (in `nodes` order) to the nearest point of
-// a `MINIMAP_MIN_GAP` lattice around the centre that keeps the gap to every earlier node. A lattice point excludes at
-// most 4 others, so this always succeeds while the lattice has more than 4 points per node.
-@(private = "file")
+// a `MINIMAP_MIN_GAP` lattice around the centre that keeps the gap to every earlier node. Each placed node rules out
+// at most 4 lattice points (an open disc of radius `MINIMAP_MIN_GAP`), so this always succeeds while the lattice has
+// more than 4 points per node: `MINIMAP_GAP_GUARANTEE` nodes (the DB's largest map has 120). Past that, a node with no
+// free point keeps its too-close position.
+@(private)
 fit_and_separate :: proc(pos: [][2]f64) {
 	half := f64(MINIMAP_SIZE) / 2
 	inner := half - MINIMAP_MARGIN
@@ -223,7 +233,7 @@ fit_and_separate :: proc(pos: [][2]f64) {
 		}
 		return false
 	}
-	cells := int(inner) / MINIMAP_MIN_GAP
+	cells := (MINIMAP_LATTICE_SIDE - 1) / 2
 	for i in 1 ..< n {
 		if !too_close(pos, i, pos[i]) {
 			continue
@@ -274,6 +284,7 @@ minimap_relayout :: proc(mm: ^Minimap, g: ^core.Graph, centre: int) -> core.Erro
 			count += 1
 		}
 	}
+	assert(count == len(nodes)) // ring 1 is part of `all`
 	edges := make([dynamic]Minimap_Edge, mm.allocator)
 	links := make([dynamic][2]int, context.temp_allocator)
 	ok := false
@@ -292,6 +303,8 @@ minimap_relayout :: proc(mm: ^Minimap, g: ^core.Graph, centre: int) -> core.Erro
 		) or_return
 		append(&links, [2]int{a, b}) or_return
 	}
+	// Exact capacity: `delete(slice, allocator)` frees `len`, which a size-aware allocator would check.
+	shrink(&edges) or_return
 	pos := minimap_force_layout(rings, links[:], u64(centre), mm.allocator) or_return
 	fit_and_separate(pos)
 	ok = true
@@ -340,7 +353,8 @@ minimap_pick :: proc(mm: ^Minimap, box: Rect, p: [2]f32) -> int {
 }
 
 // minimap_update applies this frame's mouse: hover, and a click (press and release on the same node) returns that
-// node as the target for `viewer_goto`. `box` is `minimap_layout`'s (empty when hidden). No raylib.
+// node as the target for `viewer_goto`; the centre (the current node) is no target, also during a walk (plan decision
+// 6: clicking it does nothing). `box` is `minimap_layout`'s (empty when hidden). No raylib.
 minimap_update :: proc(
 	mm: ^Minimap,
 	box: Rect,
@@ -354,7 +368,7 @@ minimap_update :: proc(
 		mm.pressed = mm.hovered if mm.captures else -1
 	}
 	if m.released {
-		if mm.captures && mm.pressed >= 0 && mm.pressed == mm.hovered {
+		if mm.captures && mm.pressed > 0 && mm.pressed == mm.hovered {
 			goto = core.Entity_Node{mm.nodes[mm.pressed]}
 		}
 		mm.captures, mm.pressed = false, -1
@@ -450,8 +464,8 @@ minimap_draw :: proc(font: rl.Font, mm: ^Minimap, v: ^Viewer, g: ^core.Graph, bo
 			r - MINIMAP_HOVER_RING_THICK,
 			r,
 			0,
-			360,
-			HUD_ROUND_SEGMENTS * 4,
+			MINIMAP_FULL_TURN_DEGREES,
+			MINIMAP_HOVER_RING_SEGMENTS,
 			MINIMAP_HOVER_COLOR,
 		)
 
