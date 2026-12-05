@@ -22,6 +22,8 @@ PANEL_DESC_MAX_SHARE :: 3 // the description gets at most 1/3 of the body
 PANEL_ANONYMOUS_LABEL :: "(anonymous) p"
 PANEL_FROM_HEADING :: "You come from"
 PANEL_TO_HEADING :: "You can go to"
+// Opaque under the translucent frame: the reference renderer clears the whole window to white, which would wash the panel out.
+PANEL_BACKDROP_COLOR :: rl.Color{24, 28, 38, 255}
 PANEL_TAGS_PREFIX :: "Tags: "
 // The DB's tags line marker (core keeps its own copy private); those lines are shown as tags, not as description.
 DESC_TAGS_PREFIX :: "tags:"
@@ -235,7 +237,7 @@ panel_over :: proc(l: Panel_Layout, p: ^Panel, pos: [2]f32) -> bool {
 // panel_captures_mouse: the camera must ignore the mouse (drag and wheel) this frame, and so must the HUD under an
 // overlaid panel.
 panel_captures_mouse :: proc(l: Panel_Layout, p: ^Panel, pos: [2]f32) -> bool {
-	return p.captures || panel_over(l, p, pos)
+	return p.open && (p.captures || panel_over(l, p, pos))
 }
 
 // panel_update applies this frame's mouse to the panel and, through `viewer_apply`, to the viewer (the same calls as
@@ -357,6 +359,7 @@ panel_draw :: proc(
 	if !p.open {
 		return
 	}
+	rl.DrawRectangleRec({l.panel.x, l.panel.y, l.panel.w, l.panel.h}, PANEL_BACKDROP_COLOR)
 	draw_panel_frame(l.panel)
 	tabs := tabs_layout(l.tabs, len(Panel_Tab))
 	labels: [len(Panel_Tab)]string

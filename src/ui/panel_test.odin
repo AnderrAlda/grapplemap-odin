@@ -278,3 +278,14 @@ test_panel_press_on_panel_captures_until_release :: proc(t: ^testing.T) {
 	fixture_update(t, &f, {pos = {800, 300}, released = true})
 	testing.expect(t, !panel_captures_mouse(f.l, &f.p, {800, 300}))
 }
+
+@(test)
+test_panel_closed_while_pressed_releases_mouse :: proc(t: ^testing.T) {
+	f: Fixture
+	defer viewer_destroy(&f.v)
+	fixture_init(t, &f)
+	fixture_update(t, &f, {pos = {10, 300}, down = true, pressed = true})
+	f.p.open = false // P pressed while the button is down: the shell stops calling panel_update
+	l := panel_layout(1280, 720, false)
+	testing.expect(t, !panel_captures_mouse(l, &f.p, {800, 300}))
+}
