@@ -5,9 +5,9 @@ import "core:fmt"
 import "core:strings"
 import rl "vendor:raylib"
 
-// The side panel (plan #281, docs/specs/phase-5-ux.md, ADR 0009): a column on the left with tabs. Only the Position
-// tab exists so far (the node's description, tags and its two transition lists); Search (#284) and History (#283)
-// add a `Panel_Tab` value each. Layout, content and update are pure (tested without a window); only `panel_draw`
+// The side panel (plan #281, docs/specs/phase-5-ux.md, ADR 0009): a column on the left with tabs. Position (the
+// node's description, tags and its two transition lists) and History (#283: the visited nodes, newest first, with
+// back/forward buttons); Search (#284) adds its `Panel_Tab` value. Layout, content and update are pure (tested without a window); only `panel_draw`
 // uses raylib. Everything is in screen units. Arrows in the rows are ASCII (`<-`, `->`): the font atlas holds no U+2190.
 
 PANEL_WIDTH :: 340
@@ -27,14 +27,19 @@ PANEL_BACKDROP_COLOR :: rl.Color{24, 28, 38, 255}
 PANEL_TAGS_PREFIX :: "Tags: "
 // The DB's tags line marker (core keeps its own copy private); those lines are shown as tags, not as description.
 DESC_TAGS_PREFIX :: "tags:"
+// ASCII arrows: the font atlas holds no U+2190/U+2192.
+PANEL_HISTORY_BACK_LABEL :: "<- Back"
+PANEL_HISTORY_FORWARD_LABEL :: "Forward ->"
 
 Panel_Tab :: enum {
 	Position,
+	History,
 }
 
 @(rodata)
 PANEL_TAB_LABELS := [Panel_Tab]string {
 	.Position = "Position",
+	.History  = "History",
 }
 
 Panel :: struct {
@@ -45,6 +50,10 @@ Panel :: struct {
 	captures:      bool, // a press that started on the panel owns the mouse until release
 	seen_node:     int, // what the lists were last scrolled for
 	seen_selected: int,
+	history_list:  List_State, // row 0 = the newest entry
+	seen_cursor:   int, // the history row the list was last scrolled to
+	history_back:  Button_State,
+	history_next:  Button_State,
 }
 
 // panel_init: open, on the Position tab (spec "Start-up").
@@ -55,6 +64,8 @@ panel_init :: proc(p: ^Panel) {
 		to_list       = LIST_STATE_INIT,
 		seen_node     = -1,
 		seen_selected = -1,
+		history_list  = LIST_STATE_INIT,
+		seen_cursor   = -1,
 	}
 }
 
@@ -225,6 +236,33 @@ position_layout :: proc(body: Rect, c: Position_Content) -> (l: Position_Layout)
 	return
 }
 
+// history_rows labels the history entries newest first (row r is entry `len - 1 - r`), anonymous nodes as
+// `(anonymous) p<index>` (spec "Anonymous nodes"). Temp allocator.
+history_rows :: proc(v: ^Viewer, g: ^core.Graph) -> []string {
+	n := len(v.history.entries)
+	rows := make([]string, n, context.temp_allocator)
+	for &r, i in rows {
+		r = panel_node_label(g, v.history.entries[n - 1 - i].node)
+	}
+	return rows
+}
+
+// History_Layout: the back/forward buttons side by side on top, the entries below.
+History_Layout :: struct {
+	back, forward, list: Rect,
+}
+
+// history_layout places the History tab's parts in `body`. Pure; no negative sizes.
+history_layout :: proc(body: Rect) -> (l: History_Layout) {
+	bh := min(f32(PANEL_ROW_HEIGHT), body.h)
+	bw := max(body.w - PANEL_PAD, 0) / 2
+	l.back = {body.x, body.y, bw, bh}
+	l.forward = {body.x + body.w - bw, body.y, bw, bh}
+	top := min(body.y + bh + PANEL_PAD, body.y + body.h)
+	l.list = {body.x, top, body.w, body.y + body.h - top}
+	return
+}
+
 @(private = "file")
 row_of :: proc(rows: []int, option: int) -> int {
 	for r, i in rows {
@@ -249,7 +287,9 @@ panel_captures_mouse :: proc(l: Panel_Layout, p: ^Panel, pos: [2]f32) -> bool {
 // panel_update applies this frame's mouse to the panel and, through `viewer_apply`, to the viewer (the same calls as
 // the keys): tabs, wheel scrolling of the hovered list, click selects, double click plays. The highlighted row is
 // the viewer's selected option in whichever list holds it; when the node or the selection changed (Tab, a click in
-// the other list) that list scrolls to it. `c` is this frame's `position_content`.
+// the other list) that list scrolls to it. `c` is this frame's `position_content`. On the History tab the cursor's
+// row is highlighted (and scrolled to when it moves); a click on an entry or a button jumps
+// (`viewer_history_jump`, `History_Back`/`History_Forward`).
 panel_update :: proc(
 	p: ^Panel,
 	v: ^Viewer,
@@ -336,6 +376,24 @@ panel_update :: proc(
 			viewer_apply(v, g, .Play_Selected) or_return
 		}
 		p.seen_selected = v.selected // a click's selection is already in view
+	case .History:
+		hl := history_layout(l.body)
+		n := len(v.history.entries)
+		p.history_list.selected = n - 1 - v.history.cursor
+		if p.history_list.selected != p.seen_cursor {
+			list_scroll_to(&p.history_list, p.history_list.selected, n, PANEL_ROW_HEIGHT, hl.list)
+			p.seen_cursor = p.history_list.selected
+		}
+		if button_update(&p.history_back, hl.back, m) {
+			viewer_apply(v, g, .History_Back) or_return
+		}
+		if button_update(&p.history_next, hl.forward, m) {
+			viewer_apply(v, g, .History_Forward) or_return
+		}
+		clicked, _ := list_update(&p.history_list, n, PANEL_ROW_HEIGHT, hl.list, m, wheel, now)
+		if clicked >= 0 {
+			viewer_history_jump(v, g, n - 1 - clicked) or_return
+		}
 	}
 	return nil
 }
@@ -358,6 +416,8 @@ draw_row :: proc(i: int, r: Rect, data: rawptr) {
 panel_draw :: proc(
 	font: rl.Font,
 	p: ^Panel,
+	v: ^Viewer,
+	g: ^core.Graph,
 	l: Panel_Layout,
 	c: Position_Content,
 	m: Mouse_State,
@@ -398,5 +458,12 @@ panel_draw :: proc(
 		draw_text_fit(font, PANEL_TO_HEADING, pl.to_head, HUD_TEXT_DISABLED_COLOR)
 		to := Row_Ctx{font, c.to_texts}
 		draw_list(p.to_list, len(c.to_rows), PANEL_ROW_HEIGHT, pl.to_view, draw_row, &to)
+	case .History:
+		hl := history_layout(l.body)
+		cursor, n := v.history.cursor, len(v.history.entries)
+		draw_button(font, hl.back, PANEL_HISTORY_BACK_LABEL, m, enabled = cursor > 0)
+		draw_button(font, hl.forward, PANEL_HISTORY_FORWARD_LABEL, m, enabled = cursor < n - 1)
+		rows := Row_Ctx{font, history_rows(v, g)}
+		draw_list(p.history_list, n, PANEL_ROW_HEIGHT, hl.list, draw_row, &rows)
 	}
 }

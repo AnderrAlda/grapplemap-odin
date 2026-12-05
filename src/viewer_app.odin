@@ -342,6 +342,9 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		ui.camera_ease_step(&ease, &cam, dt)
 
 		shown = ui.viewer_update(&v, g, dt)
+		if err := ui.viewer_take_error(&v); err != nil {
+			fmt.eprintln(format_load_error(err, context.temp_allocator))
+		}
 		render.camera_follow(&cam, render.camera_offset_for(shown), dt)
 
 		when ODIN_DEBUG {
@@ -390,7 +393,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		}
 		rlgl.Viewport(0, 0, w, h)
 		ui.hud_draw(font, &v, g, layout, hud_mouse)
-		ui.panel_draw(font, &panel, pl, content, mouse)
+		ui.panel_draw(font, &panel, &v, g, pl, content, mouse)
 		if focus.help_open {
 			ui.help_draw(font, ui.help_sections(v.modern_available), screen_w, screen_h)
 		}
