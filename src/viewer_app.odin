@@ -149,31 +149,36 @@ gather_frame_input :: proc() -> (f: ui.Frame_Input) {
 	return f
 }
 
-// preset_for_action maps a `Camera_Preset_*` action to its preset.
+// preset_for_action maps a `Camera_Preset_*` action to its preset; `ok` is false for any other action.
 @(private = "file")
-preset_for_action :: proc(a: ui.Action) -> ui.Camera_Preset {
+preset_for_action :: proc(a: ui.Action) -> (p: ui.Camera_Preset, ok: bool) {
 	#partial switch a {
+	case .Camera_Preset_N:
+		return .N, true
 	case .Camera_Preset_E:
-		return .E
+		return .E, true
 	case .Camera_Preset_S:
-		return .S
+		return .S, true
 	case .Camera_Preset_W:
-		return .W
+		return .W, true
 	case .Camera_Preset_Top:
-		return .Top
+		return .Top, true
 	}
-	return .N
+	return {}, false
 }
 
-// shell_apply runs one of `ui.SHELL_ACTIONS`. The panel toggle is wired; the others arrive later in phase 5;
-// without a panel there is no search field either (`route` gets `field_available = false`).
+// shell_apply runs one of `ui.SHELL_ACTIONS`: the panel toggle and the camera presets are wired; `Toggle_Help` needs
+// nothing (`route` already toggled `Focus.help_open`, which the frame draws); the search focus arrives with #284.
+// Without a panel there is no search field either (`route` gets `field_available = false`). A preset is returned,
+// not started: the frame starts it after its input cancelled any running ease, so a held arrow or a drag does not
+// swallow the key press.
 @(private = "file")
 shell_apply :: proc(
 	a: ui.Action,
 	panel: ^ui.Panel,
 	focus: ^ui.Focus,
-	ease: ^ui.Camera_Ease,
-	cam: render.Camera,
+) -> (
+	preset: Maybe(ui.Camera_Preset),
 ) {
 	#partial switch a {
 	case .Toggle_Panel:
@@ -188,10 +193,12 @@ shell_apply :: proc(
 	     .Camera_Preset_S,
 	     .Camera_Preset_W,
 	     .Camera_Preset_Top:
-		ui.camera_preset_start(ease, cam, preset_for_action(a))
+		if p, ok := preset_for_action(a); ok {
+			preset = p
+		}
 	case .Toggle_Help:
-	// TODO(#282): draw the help overlay while `Focus.help_open` (`route` already toggles it).
 	}
+	return
 }
 
 // run_viewer opens the window and runs the viewer on `g` starting at `start`. Per frame: keys → `ui.route` →
@@ -261,12 +268,12 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		}
 		routed := ui.route(focus, keys, false)
 		focus = routed.focus
-		// TODO(#282): keep `help_open` once the overlay is drawn. Until then an invisible "open" help would swallow
-		// the next Esc (ADR 0009 d3.1), so F1 and `?` stay harmless no-ops and Esc always goes back.
-		focus.help_open = false
+		pending_preset: Maybe(ui.Camera_Preset)
 		for a in routed.actions {
 			if ui.action_is_shell(a) {
-				shell_apply(a, &panel, &focus, &ease, cam)
+				if p, ok := shell_apply(a, &panel, &focus).?; ok {
+					pending_preset = p
+				}
 			} else if err := ui.viewer_apply(&v, g, a); err != nil {
 				fmt.eprintln(format_load_error(err, context.temp_allocator))
 			}
@@ -279,6 +286,16 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			pressed  = rl.IsMouseButtonPressed(.LEFT),
 			released = rl.IsMouseButtonReleased(.LEFT),
 		}
+		wheel := rl.GetMouseWheelMove()
+		if focus.help_open {
+			// The open help captures the mouse: the camera, the panel and the HUD see none of it (a release still
+			// gets through so a press that began before F1 does not stay captured).
+			mouse = {
+				pos      = {-1, -1},
+				released = mouse.released,
+			}
+			wheel = 0
+		}
 		// Layout in screen units; the GL viewport (below) is in render pixels (they differ on HiDPI).
 		screen_w, screen_h := f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight())
 		pl := ui.panel_layout(screen_w, screen_h, panel.open)
@@ -286,7 +303,6 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		content: ui.Position_Content
 		if panel.open {
 			content = ui.position_content(&v, g, pl.body.w, ui.measure_text, &font)
-			wheel := rl.GetMouseWheelMove()
 			if err := ui.panel_update(&panel, &v, g, pl, content, mouse, wheel, rl.GetTime());
 			   err != nil {
 				fmt.eprintln(format_load_error(err, context.temp_allocator))
@@ -303,9 +319,12 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			fmt.eprintln(format_load_error(err, context.temp_allocator))
 		}
 
-		input := ui.Camera_Input {
-			keys  = routed.camera_keys,
-			reset = routed.camera_reset,
+		input := ui.Camera_Input{}
+		if !focus.help_open {
+			input = {
+				keys  = routed.camera_keys,
+				reset = routed.camera_reset,
+			}
 		}
 		if !ui.hud_captures_mouse(&hud, layout, mouse.pos) &&
 		   !ui.panel_captures_mouse(pl, &panel, mouse.pos) {
@@ -313,10 +332,13 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 				d := rl.GetMouseDelta()
 				input.drag = {f64(d.x), f64(d.y)}
 			}
-			input.wheel = f64(rl.GetMouseWheelMove())
+			input.wheel = f64(wheel)
 		}
 		if ui.camera_input_takes_over(input) {
 			ui.camera_ease_cancel(&ease)
+		}
+		if p, ok := pending_preset.?; ok {
+			ui.camera_preset_start(&ease, cam, p) // after the cancel: a held arrow does not eat the key press
 		}
 		ui.camera_apply(&cam, input, dt)
 		ui.camera_ease_step(&ease, &cam, dt)
@@ -371,6 +393,9 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		rlgl.Viewport(0, 0, w, h)
 		ui.hud_draw(font, &v, g, layout, hud_mouse)
 		ui.panel_draw(font, &panel, pl, content, mouse)
+		if focus.help_open {
+			ui.help_draw(font, ui.help_sections(v.modern_available), screen_w, screen_h)
+		}
 		rl.EndDrawing()
 		free_all(context.temp_allocator)
 		frame += 1

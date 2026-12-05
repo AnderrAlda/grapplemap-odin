@@ -173,23 +173,23 @@ test_hud_captures_mouse :: proc(t: ^testing.T) {
 	testing.expect(t, !hud_captures_mouse(&h, l, {640, 300}))
 }
 
+// Approved edit (plan #282): the coverage of every binding moved from the hint line to the help overlay
+// (`help_sections`); the hint line is tested for the essentials and `F1/? help`.
 @(test)
 test_hud_hints_follow_bindings :: proc(t: ^testing.T) {
-	s := hud_hints(true)
-	testing.expect(t, len(s) > 0)
-	testing.expect(t, strings.contains(s, "V style"))
-	testing.expect(t, strings.contains(s, "T theme"))
-	testing.expect(t, strings.contains(s, "G ghost"))
-	without := hud_hints(false)
-	testing.expect(t, !strings.contains(without, "V style"))
-	testing.expect(t, !strings.contains(without, "T theme"))
-	testing.expect(t, !strings.contains(without, "G ghost"))
+	s := hud_hints()
 	for b in BINDINGS {
-		if b.action not_in MODERN_ONLY_ACTIONS {
-			testing.expect(t, strings.contains(without, ACTION_HINTS[b.action]))
+		if b.action in HINT_ACTIONS {
+			testing.expect(t, strings.contains(s, ACTION_HINTS[b.action]), ACTION_HINTS[b.action])
 		}
 	}
+	testing.expect(t, strings.contains(s, "Tab next"))
+	testing.expect(t, strings.contains(s, "Esc back"))
+	testing.expect(t, strings.has_suffix(s, "F1/? help"))
+	testing.expect(t, !strings.contains(s, "V style"), "the rest lives in the help overlay")
 	for b in BINDINGS {
 		testing.expect(t, key_label(b.key) != "?")
 	}
+	// It fits the 1280 px window with the hint's own font metrics: ~8 px per glyph at most.
+	testing.expect(t, f32(len(s)) * 8 < 1280)
 }
