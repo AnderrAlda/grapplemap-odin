@@ -190,6 +190,8 @@ test_hud_hints_follow_bindings :: proc(t: ^testing.T) {
 	for b in BINDINGS {
 		testing.expect(t, key_label(b.key) != "?")
 	}
-	// It fits the 1280 px window with the hint's own font metrics: ~8 px per glyph at most.
-	testing.expect(t, f32(len(s)) * 8 < 1280)
+	// It fits the scene's width with the panel open (the narrowest it gets beside the scene), at ~8 px per glyph.
+	tip := hud_layout(panel_layout(1280, 720, true).scene).tip
+	testing.expect(t, f32(len(s)) * 8 < tip.w)
+	testing.expect_value(t, HINT_ACTIONS & MODERN_ONLY_ACTIONS, bit_set[Action]{})
 }

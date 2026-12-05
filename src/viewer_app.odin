@@ -287,12 +287,12 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			released = rl.IsMouseButtonReleased(.LEFT),
 		}
 		wheel := rl.GetMouseWheelMove()
-		if focus.help_open {
-			// The open help captures the mouse: the camera, the panel and the HUD see none of it (a release still
-			// gets through so a press that began before F1 does not stay captured).
+		if focus.help_open && !hud.captures && !panel.captures {
+			// The open help captures the mouse: the camera, the panel and the HUD see none of it. A press that began
+			// on the HUD or the panel before F1 keeps its owner until the release (masking it mid-drag would send the
+			// scrub slider to 0).
 			mouse = {
-				pos      = {-1, -1},
-				released = mouse.released,
+				pos = {-1, -1},
 			}
 			wheel = 0
 		}
@@ -319,16 +319,14 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			fmt.eprintln(format_load_error(err, context.temp_allocator))
 		}
 
-		input := ui.Camera_Input{}
-		if !focus.help_open {
-			input = {
-				keys  = routed.camera_keys,
-				reset = routed.camera_reset,
-			}
+		// Only the mouse is captured by the help; the other keys act as if it were not there (ADR 0009 d3.1).
+		input := ui.Camera_Input {
+			keys  = routed.camera_keys,
+			reset = routed.camera_reset,
 		}
 		if !ui.hud_captures_mouse(&hud, layout, mouse.pos) &&
 		   !ui.panel_captures_mouse(pl, &panel, mouse.pos) {
-			if mouse.down {
+			if mouse.down && !focus.help_open {
 				d := rl.GetMouseDelta()
 				input.drag = {f64(d.x), f64(d.y)}
 			}
