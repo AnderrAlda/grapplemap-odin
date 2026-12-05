@@ -149,10 +149,32 @@ gather_frame_input :: proc() -> (f: ui.Frame_Input) {
 	return f
 }
 
+// preset_for_action maps a `Camera_Preset_*` action to its preset.
+@(private = "file")
+preset_for_action :: proc(a: ui.Action) -> ui.Camera_Preset {
+	#partial switch a {
+	case .Camera_Preset_E:
+		return .E
+	case .Camera_Preset_S:
+		return .S
+	case .Camera_Preset_W:
+		return .W
+	case .Camera_Preset_Top:
+		return .Top
+	}
+	return .N
+}
+
 // shell_apply runs one of `ui.SHELL_ACTIONS`. The panel toggle is wired; the others arrive later in phase 5;
 // without a panel there is no search field either (`route` gets `field_available = false`).
 @(private = "file")
-shell_apply :: proc(a: ui.Action, panel: ^ui.Panel, focus: ^ui.Focus) {
+shell_apply :: proc(
+	a: ui.Action,
+	panel: ^ui.Panel,
+	focus: ^ui.Focus,
+	ease: ^ui.Camera_Ease,
+	cam: render.Camera,
+) {
 	#partial switch a {
 	case .Toggle_Panel:
 		panel.open = !panel.open
@@ -166,7 +188,7 @@ shell_apply :: proc(a: ui.Action, panel: ^ui.Panel, focus: ^ui.Focus) {
 	     .Camera_Preset_S,
 	     .Camera_Preset_W,
 	     .Camera_Preset_Top:
-	// TODO(#282): ease the camera to the preset.
+		ui.camera_preset_start(ease, cam, preset_for_action(a))
 	case .Toggle_Help:
 	// TODO(#282): draw the help overlay while `Focus.help_open` (`route` already toggles it).
 	}
@@ -222,6 +244,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 	shown := ui.viewer_update(&v, g, 0)
 	cam := render.viewer_camera(shown)
 	focus: ui.Focus
+	ease: ui.Camera_Ease
 
 	// `--actions` (debug builds): replayed on the first frame (`frame == 0`) through `ui.route` and the same dispatch
 	// as the keys.
@@ -243,7 +266,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		focus.help_open = false
 		for a in routed.actions {
 			if ui.action_is_shell(a) {
-				shell_apply(a, &panel, &focus)
+				shell_apply(a, &panel, &focus, &ease, cam)
 			} else if err := ui.viewer_apply(&v, g, a); err != nil {
 				fmt.eprintln(format_load_error(err, context.temp_allocator))
 			}
@@ -292,7 +315,11 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			}
 			input.wheel = f64(rl.GetMouseWheelMove())
 		}
+		if ui.camera_input_takes_over(input) {
+			ui.camera_ease_cancel(&ease)
+		}
 		ui.camera_apply(&cam, input, dt)
+		ui.camera_ease_step(&ease, &cam, dt)
 
 		shown = ui.viewer_update(&v, g, dt)
 		render.camera_follow(&cam, render.camera_offset_for(shown), dt)
