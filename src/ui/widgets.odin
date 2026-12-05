@@ -126,15 +126,51 @@ ellipsize :: proc(
 	return ell
 }
 
-@(private = "file")
-measure :: proc(s: string, data: rawptr) -> f32 {
+// wrap_text breaks `text` at spaces into lines no wider than `max_w` (`width` measures a string). A single word wider
+// than `max_w` is ellipsised (`ellipsize`), never split. Empty or all-blank text gives no lines. The slice and the
+// lines it holds are allocated with `allocator`; lines that are slices of `text` are not copied.
+wrap_text :: proc(
+	text: string,
+	max_w: f32,
+	width: proc(s: string, data: rawptr) -> f32,
+	data: rawptr,
+	allocator := context.temp_allocator,
+) -> []string {
+	lines := make([dynamic]string, allocator)
+	words := strings.fields(text, context.temp_allocator)
+	start, end := -1, 0 // byte range of the current line inside `text`
+	for w in words {
+		// `w` is a sub-slice of `text`: recover its offset by pointer arithmetic.
+		w_start := int(uintptr(raw_data(w)) - uintptr(raw_data(text)))
+		w_end := w_start + len(w)
+		if start >= 0 && width(text[start:w_end], data) <= max_w {
+			end = w_end
+			continue
+		}
+		if start >= 0 {
+			append(&lines, text[start:end])
+		}
+		start, end = w_start, w_end
+		if width(w, data) > max_w {
+			append(&lines, ellipsize(w, max_w, width, data, allocator))
+			start = -1
+		}
+	}
+	if start >= 0 {
+		append(&lines, text[start:end])
+	}
+	return lines[:]
+}
+
+// measure_text is the `width` callback of `ellipsize`/`wrap_text` for a `^rl.Font` in `data`.
+measure_text :: proc(s: string, data: rawptr) -> f32 {
 	return text_width((^rl.Font)(data)^, s)
 }
 
 // draw_text_fit draws `text` left-aligned and vertically centred in `r`, ellipsised if wider than `r` (minus padding).
 draw_text_fit :: proc(font: rl.Font, text: string, r: Rect, color: rl.Color) {
 	f := font
-	fitted := ellipsize(text, r.w - 2 * HUD_TEXT_PADDING, measure, &f)
+	fitted := ellipsize(text, r.w - 2 * HUD_TEXT_PADDING, measure_text, &f)
 	cs := strings.clone_to_cstring(fitted, context.temp_allocator)
 	pos := rl.Vector2{r.x + HUD_TEXT_PADDING, r.y + (r.h - FONT_SIZE) / 2}
 	rl.DrawTextEx(font, cs, pos, FONT_SIZE, HUD_TEXT_SPACING, color)

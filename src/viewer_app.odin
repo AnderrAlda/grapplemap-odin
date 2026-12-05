@@ -6,6 +6,7 @@ import "app:ui"
 import "core:fmt"
 import "core:strings"
 import rl "vendor:raylib"
+import "vendor:raylib/rlgl"
 
 // The window: the interactive viewer (`run_viewer`) or, with no database, a placeholder (`run_placeholder`).
 
@@ -148,13 +149,16 @@ gather_frame_input :: proc() -> (f: ui.Frame_Input) {
 	return f
 }
 
-// shell_apply runs one of `ui.SHELL_ACTIONS`. Their owners arrive later in phase 5, so for now they do nothing;
+// shell_apply runs one of `ui.SHELL_ACTIONS`. The panel toggle is wired; the others arrive later in phase 5;
 // without a panel there is no search field either (`route` gets `field_available = false`).
 @(private = "file")
-shell_apply :: proc(a: ui.Action) {
+shell_apply :: proc(a: ui.Action, panel: ^ui.Panel, focus: ^ui.Focus) {
 	#partial switch a {
 	case .Toggle_Panel:
-	// TODO(#281): show or hide the panel.
+		panel.open = !panel.open
+		if !panel.open {
+			focus.field_focused = false // ADR 0009 d3: the field loses focus when the panel collapses
+		}
 	case .Focus_Search:
 	// TODO(#284): open the panel on the Search tab; `route` then focuses its field.
 	case .Camera_Preset_N,
@@ -212,6 +216,8 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 	defer ui.font_unload(font)
 	hud: ui.Hud
 	ui.hud_init(&hud)
+	panel: ui.Panel
+	ui.panel_init(&panel)
 
 	shown := ui.viewer_update(&v, g, 0)
 	cam := render.viewer_camera(shown)
@@ -237,7 +243,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		focus.help_open = false
 		for a in routed.actions {
 			if ui.action_is_shell(a) {
-				shell_apply(a)
+				shell_apply(a, &panel, &focus)
 			} else if err := ui.viewer_apply(&v, g, a); err != nil {
 				fmt.eprintln(format_load_error(err, context.temp_allocator))
 			}
@@ -250,13 +256,27 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			pressed  = rl.IsMouseButtonPressed(.LEFT),
 			released = rl.IsMouseButtonReleased(.LEFT),
 		}
-		layout := ui.hud_layout(
-			f32(rl.GetScreenWidth()),
-			f32(rl.GetScreenHeight()),
-			len(v.options),
-			v.selected,
-		)
-		if err := ui.hud_update(&hud, &v, g, layout, mouse, rl.GetTime()); err != nil {
+		// Layout in screen units; the GL viewport (below) is in render pixels (they differ on HiDPI).
+		screen_w, screen_h := f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight())
+		pl := ui.panel_layout(screen_w, screen_h, panel.open)
+		layout := ui.hud_layout(pl.scene)
+		content: ui.Position_Content
+		if panel.open {
+			content = ui.position_content(&v, g, pl.body.w, ui.measure_text, &font)
+			wheel := rl.GetMouseWheelMove()
+			if err := ui.panel_update(&panel, &v, g, pl, content, mouse, wheel, rl.GetTime());
+			   err != nil {
+				fmt.eprintln(format_load_error(err, context.temp_allocator))
+			}
+		}
+		// A press on the panel never reaches the HUD under it (an overlaid panel).
+		hud_mouse := mouse
+		if !hud.captures && ui.panel_captures_mouse(pl, &panel, mouse.pos) {
+			hud_mouse = {
+				pos = {-1, -1},
+			}
+		}
+		if err := ui.hud_update(&hud, &v, g, layout, hud_mouse); err != nil {
 			fmt.eprintln(format_load_error(err, context.temp_allocator))
 		}
 
@@ -264,7 +284,8 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			keys  = routed.camera_keys,
 			reset = routed.camera_reset,
 		}
-		if !ui.hud_captures_mouse(&hud, layout, mouse.pos) {
+		if !ui.hud_captures_mouse(&hud, layout, mouse.pos) &&
+		   !ui.panel_captures_mouse(pl, &panel, mouse.pos) {
 			if mouse.down {
 				d := rl.GetMouseDelta()
 				input.drag = {f64(d.x), f64(d.y)}
@@ -282,9 +303,14 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			}
 		}
 		rl.BeginDrawing()
+		rl.ClearBackground(BACKGROUND) // the part of the window the scene's viewport leaves out
 		// A minimised window can report a zero size: skip drawing (the clock keeps running), no NaN projection.
-		if w, h := rl.GetRenderWidth(), rl.GetRenderHeight(); w > 0 && h > 0 {
-			aspect := f64(w) / f64(h)
+		w, h := rl.GetRenderWidth(), rl.GetRenderHeight()
+		if w > 0 && h > 0 && pl.scene.w > 0 && pl.scene.h > 0 {
+			// The scene's rect in render pixels (GL's origin is the bottom-left, the scene spans the full height).
+			k := f32(w) / max(screen_w, 1)
+			rlgl.Viewport(i32(pl.scene.x * k), 0, i32(pl.scene.w * k), i32(pl.scene.h * k))
+			aspect := f64(pl.scene.w) / f64(pl.scene.h)
 			switch v.style {
 			case .Modern:
 				if err := render.modern_draw_scene(
@@ -315,7 +341,9 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 				}
 			}
 		}
-		ui.hud_draw(font, &v, g, layout, mouse)
+		rlgl.Viewport(0, 0, w, h)
+		ui.hud_draw(font, &v, g, layout, hud_mouse)
+		ui.panel_draw(font, &panel, pl, content, mouse)
 		rl.EndDrawing()
 		free_all(context.temp_allocator)
 		frame += 1
