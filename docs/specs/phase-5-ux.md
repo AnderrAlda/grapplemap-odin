@@ -110,7 +110,8 @@ The interfaces are illustrative, not a final API: each issue's plan fixes the na
   single-letter, digit and typed `/` `?` bindings do nothing while the field has focus. The **camera keys** do nothing
   either: `poll_camera_keys` (arrows, Home/End) and **R** are gated, because the field uses Left/Right/Home/End and
   typing "r" must not reset the camera.
-- **Help overlay open**: Esc, `?` or F1 close it. Other keys work as usual.
+- **Help overlay open**: Esc, `?` or F1 close it. Other keys work as usual, except that a focused field receives no
+  text or edit keys while the overlay covers it (ADR 0009 decision 3.1).
 - **Otherwise**: `BINDINGS`, as today. Esc keeps its phase 3 meaning, "back".
 - This is pure logic with tests. `poll_actions` gives way to a routing step that the shell calls.
 
@@ -300,12 +301,14 @@ Order: {1, 2, 3} → 4 → 5 → 6 → 7 → {8, 9} → 10.
 - **No path, or a path over 4 steps**: the viewer jumps. A jump resets the chaser like `viewer_init`, so the figure
   does not glide across the mat.
 - **Navigating during a walk or a step** (history back/forward excepted: they cancel it without pushing and jump, ADR
-  0009 decision 9): the current step completes at once (as **N** does: the end of the current
-  step, not of the walk), its arrival is pushed to the history, and the new navigation starts from there. Esc during a walk returns to the walk's start node.
+  0009 decision 9): the current step completes at once (as **N** does: the end of the current step, not of the walk),
+  its arrival is pushed to the history, and the new navigation starts from there. Esc during a walk returns to the
+  walk's start node.
 - **Preview during playback**: the preview replaces what is drawn and playback state underneath continues. Leaving the
   preview (the mouse leaves the row, the field loses focus, Esc) shows the live state again.
 - **History**: at either end, back or forward does nothing. Past `HISTORY_MAX` the oldest entry is dropped. A jump from
-  history to a node that is the current one does nothing.
+  history to the current entry does nothing at rest; during a walk or a step it cancels it and returns to that entry,
+  the node the playback started from (ADR 0009 decision 9; plan #283 decision 7).
 - **Mini-map with a large neighbourhood**: there is no cut-off like the original's "≤ 30 nodes". Node labels are shown
   only on hover; the plan measures the largest DB neighbourhood and sets the layout's iteration budget so the relayout
   stays under `MINIMAP_LAYOUT_BUDGET_MS`.

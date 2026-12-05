@@ -10,7 +10,7 @@ What exists or is decided today. Pieces that arrive later are marked with their 
 | `src` (`main`) | entry point: `App_State`, args, tracking allocator (`src/main.odin`); window and viewer loop (`src/viewer_app.odin`) | viewer (phase 3, modern look phase 4) |
 | `src/core` | data model, `GrappleMap.txt` parser, graph, transforms, interpolation, playback. No raylib, no file system: parsers take `[]byte`/`string` (`src/core/CLAUDE.md`) | 2 |
 | `src/render` | draws `core` structures read-only, never mutates them: the reference path and the modern SDF path ([Render paths](#render-paths); `src/render/CLAUDE.md`) | 3, 4 |
-| `src/ui` | viewer logic (`Viewer`: transitions, playback, arrive/back, mirror/swap), key bindings and camera controls as data, hand-drawn HUD (widgets, bar, caption) and the side panel (Position tab: description, tags, transition lists) and the bundled font; logic separated from drawing (`src/ui/CLAUDE.md`) | 3+ |
+| `src/ui` | viewer logic (`Viewer`: transitions, playback, arrive/back, mirror/swap), key bindings and camera controls as data, hand-drawn HUD (widgets, bar, caption) and the side panel (Position tab: description, tags, transition lists; History tab: visited nodes, back/forward), walks and the history and the bundled font; logic separated from drawing (`src/ui/CLAUDE.md`) | 3+ |
 | `src/editor` | editing of our own graph (own JSON format, [ADR 0005](adr/0005-json-format.md)), commands with undo/redo (`src/editor/CLAUDE.md`) | 6 |
 
 ```
