@@ -6,11 +6,18 @@ import "base:intrinsics"
 import "core:reflect"
 
 // The viewer's logic (docs/specs/phase-3-viewer.md, plan #201): no drawing, no raylib. A `Viewer` is only ever used
-// by pointer: `playing.path` borrows `path[:]`, so copying it while a step plays leaves a dangling slice.
+// by pointer: `playing.path` borrows `path[:path_len]` (and `preview_playing.path` borrows `preview_path[:]`), so
+// copying it while a step plays leaves a dangling slice.
 
 @(rodata)
 SPEEDS := []f64{0.25, 0.5, 1, 1.5, 2}
 DEFAULT_SPEED_INDEX :: 2
+
+// WALK_MAX_STEPS is the longest walk `viewer_goto` plays (ADR 0009 d9); a farther or unreachable target is jumped to.
+WALK_MAX_STEPS :: 4
+// WALK_SPEEDUP multiplies `SPEEDS[speed_index]` while a walk plays (plan #283, decision 2): not a single step, not
+// the pending transition once it plays.
+WALK_SPEEDUP :: 1.5
 
 Action :: enum u8 {
 	Next_Transition,
@@ -62,8 +69,14 @@ Viewer :: struct {
 	shown_before:     core.Reoriented_Node,
 	options:          [dynamic]core.Step,
 	selected:         int,
-	path:             [1]core.Reoriented_Step,
+	path:             [WALK_MAX_STEPS]core.Reoriented_Step,
+	path_len:         int, // the playback's steps: `path[:path_len]`
 	playing:          Maybe(core.Timed_Playback), // nil = at rest on `node`
+	walking:          bool, // `playing` is a walk: no loop, arrives on its own, `WALK_SPEEDUP`
+	pending:          Maybe(core.Reoriented_Step), // a transition target, played when the walk arrives
+	preview:          Maybe(core.Named_Entity), // drawn instead of the live state (`viewer_set_preview`)
+	preview_path:     [1]core.Reoriented_Step,
+	preview_playing:  Maybe(core.Timed_Playback), // a previewed step, looping; nil for a previewed node
 	paused:           bool,
 	speed_index:      int,
 	loop:             bool,
@@ -148,12 +161,189 @@ rebuild_options :: proc(v: ^Viewer, g: ^core.Graph) -> core.Error {
 play :: proc(v: ^Viewer, g: ^core.Graph, s: core.Step) -> core.Error {
 	r := core.connect(g, v.node, s) or_return
 	v.path[0] = r
-	p := core.timed_init(g, v.path[:], v.loop) or_return
+	return start_playing(v, g, 1, false)
+}
+
+// start_playing plays `path[:n]` from `node`: a walk (`walking`) never loops, a single step follows `loop`. It drops
+// any pending transition (a new play ends a walk, plan #283 decision 6).
+@(private = "file")
+start_playing :: proc(v: ^Viewer, g: ^core.Graph, n: int, walking: bool) -> core.Error {
+	p := core.timed_init(g, v.path[:n], v.loop && !walking) or_return
+	v.path_len = n
 	v.playing = p
+	v.walking = walking
+	v.pending = nil
 	v.shown_before = v.node
 	v.chaser_valid = false
 	v.paused = false
 	v.scrubbing = false
+	return nil
+}
+
+// stop_playing goes back to rest: no playback, no walk, no pending transition.
+@(private = "file")
+stop_playing :: proc(v: ^Viewer) {
+	v.playing = nil
+	v.walking = false
+	v.pending = nil
+	v.chaser_valid = false
+}
+
+// arrive is N (`.Arrive`): the end of the **current** step (`path[i]`, ADR 0009 d9), the rest of the walk and the
+// pending transition dropped.
+@(private = "file")
+arrive :: proc(v: ^Viewer, g: ^core.Graph) -> core.Error {
+	if p, ok := v.playing.?; ok {
+		v.node = core.step_exit(g, p.path[p.i])
+		stop_playing(v)
+		rebuild_options(v, g) or_return
+	}
+	return nil
+}
+
+// arrive_walk is the automatic arrival at the end of a walk (plan #283 decision 1): at the last step's exit, then the
+// pending transition plays as Enter plays it. The chaser is kept as it was: the walk's end pose is the node's, and
+// the pending step starts there, so there is nothing to snap (and a chaser still to be snapped, e.g. a walk that ends
+// in its first frame, still snaps).
+@(private = "file")
+arrive_walk :: proc(v: ^Viewer, g: ^core.Graph) -> core.Error {
+	pending := v.pending
+	chaser_valid := v.chaser_valid
+	defer v.chaser_valid = chaser_valid
+	v.node = core.step_exit(g, v.path[v.path_len - 1])
+	stop_playing(v)
+	rebuild_options(v, g) or_return
+	if r, ok := pending.?; ok {
+		select(v, r.step)
+		v.path[0] = r
+		start_playing(v, g, 1, false) or_return
+	}
+	return nil
+}
+
+// select makes `s` the selected option, if listed.
+@(private = "file")
+select :: proc(v: ^Viewer, s: core.Step) {
+	for o, i in v.options {
+		if o == s {
+			v.selected = i
+		}
+	}
+}
+
+// jump goes to `node` at once, in its stored orientation (plan #283 decision 3): options, playback, walk, pause,
+// scrub and chaser reset (no glide across the mat); mirror, swap, speed, loop, style, theme and ghost kept.
+@(private = "file")
+jump :: proc(v: ^Viewer, g: ^core.Graph, node: core.Reoriented_Node) -> core.Error {
+	v.node = node
+	v.shown_before = node
+	stop_playing(v)
+	v.paused = false
+	v.scrubbing = false
+	return rebuild_options(v, g)
+}
+
+// step_start is the step's own start end in its stored orientation (`core.step_ends`'s `start`, private to core).
+@(private = "file")
+step_start :: proc(g: ^core.Graph, s: core.Step) -> core.Reoriented_Node {
+	e := g.edges[s.seq]
+	return e.to if s.reverse else e.from
+}
+
+// viewer_goto navigates to `target` (spec phase 5, `viewer.odin` "Walks"; ADR 0009 d9). A walk or step in progress
+// is first completed as N completes it; then a node target equal to the current node does nothing, one within
+// `WALK_MAX_STEPS` (`core.shortest_steps`) is walked, and a farther or unreachable one is jumped to. A transition
+// target goes to its start node that way and plays on arrival (at once if it starts at the current node). An index
+// out of range is an error and changes nothing.
+viewer_goto :: proc(v: ^Viewer, g: ^core.Graph, target: core.Named_Entity) -> core.Error {
+	goal: int
+	step: Maybe(core.Step)
+	switch e in target {
+	case core.Entity_Node:
+		if e.node < 0 || e.node >= len(g.nodes) {
+			return core.Graph_Error{kind = .Step_Not_Connected, line = 0, block = e.node}
+		}
+		goal = e.node
+	case core.Step:
+		if e.seq < 0 || e.seq >= len(g.edges) {
+			return core.Graph_Error{kind = .Step_Not_Connected, line = 0, block = e.seq}
+		}
+		goal = step_start(g, e).node
+		step = e
+	case nil:
+		return core.Graph_Error{kind = .Empty_Path, line = 0, block = core.NO_BLOCK}
+	}
+	arrive(v, g) or_return
+	if goal != v.node.node {
+		steps, ok := core.shortest_steps(
+			g,
+			v.node.node,
+			goal,
+			WALK_MAX_STEPS,
+			context.temp_allocator,
+		) or_return
+		if !ok {
+			to := core.Reoriented_Node {
+				node = goal,
+			}
+			if s, has := step.?; has {
+				to = step_start(g, s)
+			}
+			jump(v, g, to) or_return
+		} else {
+			at := v.node
+			for s, i in steps {
+				v.path[i] = core.connect(g, at, s) or_return
+				at = core.step_exit(g, v.path[i])
+			}
+			pending: Maybe(core.Reoriented_Step)
+			if s, has := step.?; has {
+				pending = core.connect(g, at, s) or_return
+			}
+			start_playing(v, g, len(steps), true) or_return
+			v.pending = pending
+			return nil
+		}
+	}
+	if s, ok := step.?; ok {
+		select(v, s)
+		play(v, g, s) or_return
+	}
+	return nil
+}
+
+// viewer_set_preview draws `target` instead of the live state without navigating (spec phase 5, "Preview"): a node
+// in its stored pose, a step looping at the current speed. nil clears it. Setting the target already shown keeps
+// its animation going. The live playback, the walk and the chaser go on underneath: the chaser keeps tracking the
+// live target, so clearing the preview shows the live state with no glide back. A previewed step plays even while
+// the live state is paused: Space pauses the live playback, not the preview.
+viewer_set_preview :: proc(
+	v: ^Viewer,
+	g: ^core.Graph,
+	target: Maybe(core.Named_Entity),
+) -> core.Error {
+	if target == v.preview {
+		return nil
+	}
+	playing: Maybe(core.Timed_Playback)
+	if t, ok := target.?; ok {
+		switch e in t {
+		case core.Entity_Node:
+			if e.node < 0 || e.node >= len(g.nodes) {
+				return core.Graph_Error{kind = .Step_Not_Connected, line = 0, block = e.node}
+			}
+		case core.Step:
+			if e.seq < 0 || e.seq >= len(g.edges) {
+				return core.Graph_Error{kind = .Step_Not_Connected, line = 0, block = e.seq}
+			}
+			v.preview_path[0] = core.connect(g, step_start(g, e), e) or_return
+			playing = core.timed_init(g, v.preview_path[:], true) or_return
+		case nil:
+			return core.Graph_Error{kind = .Empty_Path, line = 0, block = core.NO_BLOCK}
+		}
+	}
+	v.preview = target
+	v.preview_playing = playing
 	return nil
 }
 
@@ -172,16 +362,11 @@ viewer_apply :: proc(v: ^Viewer, g: ^core.Graph, a: Action) -> core.Error {
 			play(v, g, v.options[v.selected]) or_return
 		}
 	case .Arrive:
-		if _, ok := v.playing.?; ok {
-			v.node = core.step_exit(g, v.path[0])
-			v.playing = nil
-			v.chaser_valid = false
-			rebuild_options(v, g) or_return
-		}
+		arrive(v, g) or_return
 	case .Back:
+		// During a walk `shown_before` is the walk's start node.
 		v.node = v.shown_before
-		v.playing = nil
-		v.chaser_valid = false
+		stop_playing(v)
 		rebuild_options(v, g) or_return
 	case .Toggle_Play:
 		if p, ok := &v.playing.?; ok {
@@ -198,8 +383,8 @@ viewer_apply :: proc(v: ^Viewer, g: ^core.Graph, a: Action) -> core.Error {
 		v.speed_index = min(v.speed_index + 1, len(SPEEDS) - 1)
 	case .Toggle_Loop:
 		v.loop = !v.loop
-		if p, ok := &v.playing.?; ok {
-			p.loop = v.loop
+		if p, ok := &v.playing.?; ok && !v.walking {
+			p.loop = v.loop // a walk never loops (plan #283 decision 4)
 		}
 	case .Toggle_Mirror:
 		v.mirror = !v.mirror
@@ -281,14 +466,25 @@ viewer_scrub_end :: proc(v: ^Viewer) {
 }
 
 // viewer_update advances one frame and returns the position to show. The target is sampled before `timed_progress`
-// (ADR 0007); paused or scrubbing bypasses the chaser.
+// (ADR 0007); paused or scrubbing bypasses the chaser. A walk that reaches its end arrives in the same frame. With a
+// preview set, the live state still advances (chaser included) and the preview's pose is returned instead, with
+// mirror and swap applied, not chased.
 viewer_update :: proc(v: ^Viewer, g: ^core.Graph, dt: f64) -> core.Position {
 	target: core.Position
 	frozen := v.paused || v.scrubbing
 	if p, ok := &v.playing.?; ok {
 		target = core.timed_at(p, g)
 		if !frozen {
-			core.timed_progress(p, g, dt * SPEEDS[v.speed_index])
+			core.timed_progress(
+				p,
+				g,
+				dt * SPEEDS[v.speed_index] * (WALK_SPEEDUP if v.walking else 1),
+			)
+			if v.walking && p.at_end {
+				// Only an allocation failure in `rebuild_options` can fail here (the pending step was connected by
+				// `viewer_goto`); the viewer then stays on the arrived node with the options listed so far.
+				_ = arrive_walk(v, g)
+			}
 		}
 	} else {
 		target = core.reorient(v.node.reorientation, g.nodes[v.node.node].position)
@@ -300,6 +496,14 @@ viewer_update :: proc(v: ^Viewer, g: ^core.Graph, dt: f64) -> core.Position {
 		v.chaser = core.chase(v.chaser, target, dt)
 	}
 	pos := v.chaser
+	if t, ok := v.preview.?; ok {
+		if p, playing := &v.preview_playing.?; playing {
+			pos = core.timed_at(p, g)
+			core.timed_progress(p, g, dt * SPEEDS[v.speed_index])
+		} else {
+			pos = g.nodes[t.(core.Entity_Node).node].position
+		}
+	}
 	if v.mirror {
 		pos = core.mirror(pos)
 	}
