@@ -80,17 +80,20 @@ Camera_Preset :: enum u8 {
 // `--image --heading` (the default yaw turned by `render.heading_angle`) and the default pitch; Top looks straight
 // down (negative pitch: the default -0.6 already looks down), `CAMERA_TOP_MARGIN` short of it, keeping `yaw`.
 preset_target :: proc(p: Camera_Preset, yaw: f64) -> (target_yaw, target_pitch: f64) {
-	heading := [Camera_Preset]int {
-		.N   = 0,
-		.E   = 1,
-		.S   = 2,
-		.W   = 3,
-		.Top = -1,
-	}
-	if p == .Top {
+	heading: int
+	switch p {
+	case .N:
+		heading = 0
+	case .E:
+		heading = 1
+	case .S:
+		heading = 2
+	case .W:
+		heading = 3
+	case .Top:
 		return yaw, -(core.PI / 2 - CAMERA_TOP_MARGIN)
 	}
-	return core.CAMERA_DEFAULT_ORIENTATION.x + render.heading_angle(heading[p]),
+	return core.CAMERA_DEFAULT_ORIENTATION.x + render.heading_angle(heading),
 		core.CAMERA_DEFAULT_ORIENTATION.y
 }
 
@@ -102,9 +105,10 @@ Camera_Ease :: struct {
 	t:                    f64, // seconds elapsed
 }
 
-// camera_preset_start begins an ease from the camera's current angles; the yaw turns the shortest way.
+// camera_preset_start begins an ease from the camera's current angles; the yaw turns the shortest way. Top keeps
+// the yaw the camera is heading to: during an active ease that is `e.to_yaw`, not the half-turned current yaw.
 camera_preset_start :: proc(e: ^Camera_Ease, c: render.Camera, p: Camera_Preset) {
-	yaw, pitch := preset_target(p, c.orientation.x)
+	yaw, pitch := preset_target(p, e.to_yaw if e.active else c.orientation.x)
 	delta := math.mod(yaw - c.orientation.x, 2 * core.PI)
 	if delta > core.PI {
 		delta -= 2 * core.PI
