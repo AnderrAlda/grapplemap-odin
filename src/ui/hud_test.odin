@@ -195,3 +195,50 @@ test_hud_hints_follow_bindings :: proc(t: ^testing.T) {
 	testing.expect(t, f32(len(s)) * 8 < tip.w)
 	testing.expect_value(t, HINT_ACTIONS & MODERN_ONLY_ACTIONS, bit_set[Action]{})
 }
+
+// A walk 0 → 1 → 2: the caption is the step playing now and the slider spans the whole walk.
+@(test)
+test_hud_multi_step_walk :: proc(t: ^testing.T) {
+	g: core.Graph
+	g.nodes = make([]core.Node, 3, context.temp_allocator)
+	edge :: proc(desc: string, from, to: int) -> core.Edge {
+		return {
+			sequence = {
+				description = slice.clone([]string{desc}, context.temp_allocator),
+				positions = slice.clone(
+					[]core.Position{shape(f64(from)), shape(f64(to))},
+					context.temp_allocator,
+				),
+			},
+			from = {node = from},
+			to = {node = to},
+		}
+	}
+	for &n, k in g.nodes {
+		n.position = shape(f64(k))
+	}
+	g.edges = slice.clone(
+		[]core.Edge{edge("first", 0, 1), edge("second", 1, 2)},
+		context.temp_allocator,
+	)
+	g.nodes[0].outgoing = slice.clone([]core.Step{{0, false}}, context.temp_allocator)
+	g.nodes[1].incoming = slice.clone([]core.Step{{0, false}}, context.temp_allocator)
+	g.nodes[1].outgoing = slice.clone([]core.Step{{1, false}}, context.temp_allocator)
+	g.nodes[2].incoming = slice.clone([]core.Step{{1, false}}, context.temp_allocator)
+	v: Viewer
+	defer viewer_destroy(&v)
+	testing.expect_value(t, viewer_init(&v, &g, core.Entity_Node{0}), nil)
+	testing.expect_value(t, viewer_goto(&v, &g, core.Entity_Node{2}), nil)
+	testing.expect_value(t, hud_caption_text(&v, &g), "first")
+	testing.expect(t, hud_scrub_value(&v, &g) < 0.5)
+	for _ in 0 ..< 100 {
+		if p, ok := v.playing.?; !ok || p.i == 1 {
+			break
+		}
+		viewer_update(&v, &g, 0.01)
+	}
+	p, ok := v.playing.?
+	testing.expect(t, ok && p.i == 1, "on the second step")
+	testing.expect_value(t, hud_caption_text(&v, &g), "second")
+	testing.expect(t, hud_scrub_value(&v, &g) >= 0.5, "the slider spans both steps")
+}

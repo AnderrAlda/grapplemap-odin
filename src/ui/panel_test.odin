@@ -312,3 +312,79 @@ test_panel_closed_while_pressed_releases_mouse :: proc(t: ^testing.T) {
 	l := panel_layout(1280, 720, false)
 	testing.expect(t, !panel_captures_mouse(l, &f.p, {800, 300}))
 }
+
+// click: a press and a release at `pos`.
+@(private = "file")
+click :: proc(t: ^testing.T, f: ^Fixture, pos: [2]f32) {
+	fixture_update(t, f, {pos = pos, down = true, pressed = true})
+	fixture_update(t, f, {pos = pos, released = true})
+}
+
+@(test)
+test_panel_history_tab :: proc(t: ^testing.T) {
+	f: Fixture
+	defer viewer_destroy(&f.v)
+	fixture_init(t, &f)
+	// History 0, 1, 0 (cursor on the last).
+	for s in ([]core.Step{{0, false}, {1, false}}) {
+		testing.expect_value(t, viewer_goto(&f.v, &f.g, s), nil)
+		testing.expect_value(t, viewer_apply(&f.v, &f.g, .Arrive), nil)
+	}
+	tabs := tabs_layout(f.l.tabs, len(Panel_Tab))
+	click(t, &f, center(tabs[int(Panel_Tab.History)]))
+	testing.expect_value(t, f.p.tab, Panel_Tab.History)
+
+	rows := history_rows(&f.v, &f.g)
+	testing.expect(t, slice.equal(rows, []string{"Mount top", "(anonymous) p1", "Mount top"}))
+	testing.expect_value(t, f.p.history_list.selected, 0)
+
+	hl := history_layout(f.l.body)
+	testing.expect(t, hl.list.y > hl.back.y + hl.back.h && hl.list.h > 0)
+	testing.expect(t, hl.back.x + hl.back.w <= hl.forward.x)
+	click(t, &f, center(hl.back))
+	testing.expect(t, f.v.history.cursor == 1 && f.v.node.node == 1)
+	fixture_update(t, &f, {})
+	testing.expect_value(t, f.p.history_list.selected, 1)
+
+	// Row 2 is the oldest entry.
+	click(t, &f, center(row_rect(hl.list, 2)))
+	testing.expect(t, f.v.history.cursor == 0 && f.v.node.node == 0)
+	testing.expect_value(t, len(f.v.history.entries), 3)
+	click(t, &f, center(hl.forward))
+	testing.expect(t, f.v.history.cursor == 1 && f.v.node.node == 1)
+}
+
+@(test)
+test_history_layout_small_body :: proc(t: ^testing.T) {
+	for body in ([]Rect{{0, 0, 0, 0}, {8, 38, 5, 10}, {8, 38, 324, 600}}) {
+		l := history_layout(body)
+		for r in ([]Rect{l.back, l.forward, l.list}) {
+			testing.expectf(t, r.w >= 0 && r.h >= 0, "%v: %v", body, r)
+			testing.expect(t, r.y + r.h <= body.y + body.h + 1e-3)
+		}
+	}
+}
+
+// A push while the cursor is already on row 0 scrolls the list back to it.
+@(test)
+test_panel_history_push_scrolls_to_cursor :: proc(t: ^testing.T) {
+	f: Fixture
+	defer viewer_destroy(&f.v)
+	fixture_init(t, &f)
+	f.p.tab = .History
+	f.l = panel_layout(1280, 160, true) // room for ~2 rows: the list scrolls
+	for k in 0 ..< 6 {
+		s := core.Step{0, false} if k % 2 == 0 else core.Step{1, false}
+		testing.expect_value(t, viewer_goto(&f.v, &f.g, s), nil)
+		testing.expect_value(t, viewer_apply(&f.v, &f.g, .Arrive), nil)
+	}
+	hl := history_layout(f.l.body)
+	fixture_update(t, &f, {}) // the first frame scrolls to the cursor
+	fixture_update(t, &f, {pos = center(hl.list)}, -10)
+	testing.expect(t, f.p.history_list.scroll > 0, "wheeled down")
+	testing.expect_value(t, viewer_apply(&f.v, &f.g, .Play_Selected), nil)
+	testing.expect_value(t, viewer_apply(&f.v, &f.g, .Arrive), nil)
+	fixture_update(t, &f, {})
+	testing.expect_value(t, f.p.history_list.selected, 0)
+	testing.expect_value(t, f.p.history_list.scroll, 0)
+}

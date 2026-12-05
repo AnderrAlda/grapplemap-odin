@@ -18,6 +18,8 @@ WALK_MAX_STEPS :: 4
 // WALK_SPEEDUP multiplies `SPEEDS[speed_index]` while a walk plays (plan #283, decision 2): not a single step, not
 // the pending transition once it plays.
 WALK_SPEEDUP :: 1.5
+// HISTORY_MAX caps the history (spec phase 5, "History"): past it the oldest entry is dropped.
+HISTORY_MAX :: 200
 
 Action :: enum u8 {
 	Next_Transition,
@@ -64,6 +66,15 @@ SHELL_ACTIONS :: bit_set[Action] {
 // the HUD leaves their keys out.
 MODERN_ONLY_ACTIONS :: bit_set[Action]{.Toggle_Style, .Cycle_Theme, .Cycle_Ghost}
 
+// History is the nodes visited, browser-like (spec phase 5, "History"; ADR 0009 d9). At rest `entries[cursor]` is
+// the current node (unless Esc went back from it: Esc does not touch the history); during a walk or a step it is the
+// node the playback started from, again unless Esc went back from it before (arrivals push only when they happen).
+// So right after Esc, back jumps to `entries[cursor - 1]`, often the node Esc already returned to.
+History :: struct {
+	entries: [dynamic]core.Reoriented_Node,
+	cursor:  int,
+}
+
 Viewer :: struct {
 	node:             core.Reoriented_Node,
 	shown_before:     core.Reoriented_Node,
@@ -89,6 +100,8 @@ Viewer :: struct {
 	scrubbing:        bool,
 	chaser:           core.Position,
 	chaser_valid:     bool,
+	history:          History,
+	last_error:       core.Error, // an error of `viewer_update`'s automatic arrival, for the shell (`viewer_take_error`)
 }
 
 // viewer_init (call `viewer_destroy` even if it fails) starts at `start`: a node (stored orientation) or a step (its own start end, then the step plays, so
@@ -108,13 +121,15 @@ viewer_init :: proc(v: ^Viewer, g: ^core.Graph, start: core.Named_Entity) -> cor
 		}
 		v.shown_before = v.node
 		rebuild_options(v, g) or_return
+		history_push(v, v.node) or_return
 	case core.Step:
 		if e.seq < 0 || e.seq >= len(g.edges) {
 			return core.Graph_Error{kind = .Step_Not_Connected, line = 0, block = e.seq}
 		}
-		edge := g.edges[e.seq]
-		v.node = edge.to if e.reverse else edge.from
+		// Lenient: a reversed step of a one-way edge plays it backwards (`viewer_goto` rejects it).
+		v.node = step_start(g, e)
 		rebuild_options(v, g) or_return
+		history_push(v, v.node) or_return
 		for s, i in v.options {
 			if s == e {
 				v.selected = i
@@ -130,6 +145,47 @@ viewer_init :: proc(v: ^Viewer, g: ^core.Graph, start: core.Named_Entity) -> cor
 viewer_destroy :: proc(v: ^Viewer) {
 	delete(v.options)
 	v.options = nil
+	delete(v.history.entries)
+	v.history.entries = nil
+}
+
+// history_push records an arrival at `node`: the forward entries are dropped, then past `HISTORY_MAX` the oldest.
+@(private = "file")
+history_push :: proc(v: ^Viewer, node: core.Reoriented_Node) -> core.Error {
+	h := &v.history
+	if len(h.entries) > 0 {
+		resize(&h.entries, h.cursor + 1) or_return
+	}
+	append(&h.entries, node) or_return
+	if len(h.entries) > HISTORY_MAX {
+		ordered_remove(&h.entries, 0)
+	}
+	h.cursor = len(h.entries) - 1
+	return nil
+}
+
+// viewer_history_jump jumps to history entry `index` (Alt+←/→ and the History tab; ADR 0009 d9), never walking and
+// never pushing. A walk or step in progress is cancelled without completing it, its pending transition dropped.
+// Outside the history nothing happens and a playback goes on. The current entry does nothing at rest; during a walk
+// or step it cancels it and returns to that entry, its start node (plan #283 decision 7); after Esc went back from it,
+// it returns to it.
+viewer_history_jump :: proc(v: ^Viewer, g: ^core.Graph, index: int) -> core.Error {
+	h := &v.history
+	if index < 0 ||
+	   index >= len(h.entries) ||
+	   (index == h.cursor && v.playing == nil && v.node == h.entries[index]) {
+		return nil
+	}
+	h.cursor = index
+	return jump(v, g, h.entries[index])
+}
+
+// viewer_take_error returns and clears the error `viewer_update` could not return (an allocation failure in the
+// automatic arrival); the shell checks it every frame.
+viewer_take_error :: proc(v: ^Viewer) -> core.Error {
+	err := v.last_error
+	v.last_error = nil
+	return err
 }
 
 // rebuild_options: the node's outgoing steps, then every incoming one not already listed (removes the self-loop's
@@ -197,6 +253,7 @@ arrive :: proc(v: ^Viewer, g: ^core.Graph) -> core.Error {
 		v.node = core.step_exit(g, p.path[p.i])
 		stop_playing(v)
 		rebuild_options(v, g) or_return
+		history_push(v, v.node) or_return
 	}
 	return nil
 }
@@ -204,7 +261,7 @@ arrive :: proc(v: ^Viewer, g: ^core.Graph) -> core.Error {
 // arrive_walk is the automatic arrival at the end of a walk (plan #283 decision 1): at the last step's exit, then the
 // pending transition plays as Enter plays it. The chaser is kept as it was: the walk's end pose is the node's, and
 // the pending step starts there, so there is nothing to snap (and a chaser still to be snapped, e.g. a walk that ends
-// in its first frame, still snaps).
+// in its first frame, still snaps). The arrival is pushed to the history before the pending step plays.
 @(private = "file")
 arrive_walk :: proc(v: ^Viewer, g: ^core.Graph) -> core.Error {
 	pending := v.pending
@@ -213,6 +270,7 @@ arrive_walk :: proc(v: ^Viewer, g: ^core.Graph) -> core.Error {
 	v.node = core.step_exit(g, v.path[v.path_len - 1])
 	stop_playing(v)
 	rebuild_options(v, g) or_return
+	history_push(v, v.node) or_return
 	if r, ok := pending.?; ok {
 		select(v, r.step)
 		v.path[0] = r
@@ -232,7 +290,8 @@ select :: proc(v: ^Viewer, s: core.Step) {
 }
 
 // jump goes to `node` at once, in its stored orientation (plan #283 decision 3): options, playback, walk, pause,
-// scrub and chaser reset (no glide across the mat); mirror, swap, speed, loop, style, theme and ghost kept.
+// scrub and chaser reset (no glide across the mat); mirror, swap, speed, loop, style, theme, ghost and history kept.
+// It does not push: `viewer_goto` pushes its jumps, the history's own jumps move the cursor instead.
 @(private = "file")
 jump :: proc(v: ^Viewer, g: ^core.Graph, node: core.Reoriented_Node) -> core.Error {
 	v.node = node
@@ -250,28 +309,41 @@ step_start :: proc(g: ^core.Graph, s: core.Step) -> core.Reoriented_Node {
 	return e.to if s.reverse else e.from
 }
 
-// viewer_goto navigates to `target` (spec phase 5, `viewer.odin` "Walks"; ADR 0009 d9). A walk or step in progress
-// is first completed as N completes it; then a node target equal to the current node does nothing, one within
-// `WALK_MAX_STEPS` (`core.shortest_steps`) is walked, and a farther or unreachable one is jumped to. A transition
-// target goes to its start node that way and plays on arrival (at once if it starts at the current node). An index
-// out of range is an error and changes nothing.
-viewer_goto :: proc(v: ^Viewer, g: ^core.Graph, target: core.Named_Entity) -> core.Error {
-	goal: int
-	step: Maybe(core.Step)
+// check_target rejects an index out of range and a reversed step of a one-way edge (it is in no option list).
+@(private = "file")
+check_target :: proc(g: ^core.Graph, target: core.Named_Entity) -> core.Error {
 	switch e in target {
 	case core.Entity_Node:
 		if e.node < 0 || e.node >= len(g.nodes) {
 			return core.Graph_Error{kind = .Step_Not_Connected, line = 0, block = e.node}
 		}
-		goal = e.node
 	case core.Step:
-		if e.seq < 0 || e.seq >= len(g.edges) {
+		if e.seq < 0 ||
+		   e.seq >= len(g.edges) ||
+		   (e.reverse && !g.edges[e.seq].sequence.bidirectional) {
 			return core.Graph_Error{kind = .Step_Not_Connected, line = 0, block = e.seq}
 		}
-		goal = step_start(g, e).node
-		step = e
 	case nil:
 		return core.Graph_Error{kind = .Empty_Path, line = 0, block = core.NO_BLOCK}
+	}
+	return nil
+}
+
+// viewer_goto navigates to `target` (spec phase 5, `viewer.odin` "Walks"; ADR 0009 d9). A walk or step in progress
+// is first completed as N completes it; then a node target equal to the current node does nothing, one within
+// `WALK_MAX_STEPS` (`core.shortest_steps`) is walked, and a farther or unreachable one is jumped to. A transition
+// target goes to its start node that way and plays on arrival (at once if it starts at the current node). Arrivals and
+// jumps are pushed to the history. A target `check_target` rejects is an error and changes nothing.
+viewer_goto :: proc(v: ^Viewer, g: ^core.Graph, target: core.Named_Entity) -> core.Error {
+	check_target(g, target) or_return
+	goal: int
+	step: Maybe(core.Step)
+	#partial switch e in target {
+	case core.Entity_Node:
+		goal = e.node
+	case core.Step:
+		goal = step_start(g, e).node
+		step = e
 	}
 	arrive(v, g) or_return
 	if goal != v.node.node {
@@ -290,6 +362,7 @@ viewer_goto :: proc(v: ^Viewer, g: ^core.Graph, target: core.Named_Entity) -> co
 				to = step_start(g, s)
 			}
 			jump(v, g, to) or_return
+			history_push(v, to) or_return
 		} else {
 			at := v.node
 			for s, i in steps {
@@ -327,19 +400,10 @@ viewer_set_preview :: proc(
 	}
 	playing: Maybe(core.Timed_Playback)
 	if t, ok := target.?; ok {
-		switch e in t {
-		case core.Entity_Node:
-			if e.node < 0 || e.node >= len(g.nodes) {
-				return core.Graph_Error{kind = .Step_Not_Connected, line = 0, block = e.node}
-			}
-		case core.Step:
-			if e.seq < 0 || e.seq >= len(g.edges) {
-				return core.Graph_Error{kind = .Step_Not_Connected, line = 0, block = e.seq}
-			}
+		check_target(g, t) or_return
+		if e, is_step := t.(core.Step); is_step {
 			v.preview_path[0] = core.connect(g, step_start(g, e), e) or_return
 			playing = core.timed_init(g, v.preview_path[:], true) or_return
-		case nil:
-			return core.Graph_Error{kind = .Empty_Path, line = 0, block = core.NO_BLOCK}
 		}
 	}
 	v.preview = target
@@ -402,8 +466,10 @@ viewer_apply :: proc(v: ^Viewer, g: ^core.Graph, a: Action) -> core.Error {
 		if v.modern_available {
 			v.ghost = enum_next(v.ghost)
 		}
-	case .History_Back, .History_Forward:
-	// Viewer state, but the history does not exist yet: wired in #283.
+	case .History_Back:
+		viewer_history_jump(v, g, v.history.cursor - 1) or_return
+	case .History_Forward:
+		viewer_history_jump(v, g, v.history.cursor + 1) or_return
 	case .Toggle_Panel,
 	     .Focus_Search,
 	     .Camera_Preset_N,
@@ -481,9 +547,11 @@ viewer_update :: proc(v: ^Viewer, g: ^core.Graph, dt: f64) -> core.Position {
 				dt * SPEEDS[v.speed_index] * (WALK_SPEEDUP if v.walking else 1),
 			)
 			if v.walking && p.at_end {
-				// Only an allocation failure in `rebuild_options` can fail here (the pending step was connected by
-				// `viewer_goto`); the viewer then stays on the arrived node with the options listed so far.
-				_ = arrive_walk(v, g)
+				// Only an allocation failure (options, history) can fail here: the pending step was connected by
+				// `viewer_goto`. The viewer stays on the arrived node; the shell reports it (`viewer_take_error`).
+				if err := arrive_walk(v, g); err != nil {
+					v.last_error = err
+				}
 			}
 		}
 	} else {

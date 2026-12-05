@@ -82,8 +82,8 @@ CAMERA_KEY_HELP := [Camera_Key]string {
 
 HELP_RESET_TEXT :: "reset the view"
 
-// HELP_MOUSE_ROWS are the mouse gestures that work today; the ones of Search, History and the mini-map come with
-// their own issues.
+// HELP_MOUSE_ROWS are the mouse gestures that work today; the ones of Search and the mini-map come with their own
+// issues.
 @(rodata)
 HELP_MOUSE_ROWS := []Help_Row {
 	{"Drag", "orbit the camera"},
@@ -92,6 +92,7 @@ HELP_MOUSE_ROWS := []Help_Row {
 	{"Click a panel row", "select the transition"},
 	{"Double-click a panel row", "play it"},
 	{"Panel tabs", "switch tab"},
+	{"History entry or its arrows", "jump there"},
 }
 
 // binding_keys is a binding's key with its modifiers ("Shift+Tab"); the help toggle shows its typed alias too.

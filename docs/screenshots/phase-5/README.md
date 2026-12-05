@@ -9,5 +9,6 @@ Debug build, Xvfb (llvmpipe), real DB, as `docs/screenshots/phase-4/README.md`.
 | `p96-panel-overlay-800x500.png` | same as the first on an 800×500 screen (the panel overlays the scene) |
 | `p96-help.png` | `grapplemap --show p96 --frames 8 --actions F1 --screenshot p96-help.png` (1280×720) |
 | `p96-preset-top.png` | `grapplemap --show p96 --frames 40 --actions 5 --screenshot p96-preset-top.png` (top-down preset, eased to its end) |
+| `t337-history-tab.png` | `grapplemap --show t337 --frames 8 --actions N,Enter,N,AltLeft --screenshot t337-history-tab.png` (1280×720) with `panel.tab = .History` added locally after `ui.panel_init` in `src/viewer_app.odin` (no key switches tabs): three entries, the cursor on the middle one |
 
 `p96-panel-overlay-800x500.png` was retaken in #282: the panel now ends above the bar, so Play, the slider and the hint line show.
