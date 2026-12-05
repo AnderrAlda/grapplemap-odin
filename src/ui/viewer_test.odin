@@ -772,12 +772,17 @@ test_walk_arrival_chaser :: proc(t: ^testing.T) {
 	testing.expect(t, viewer_goto(&v, &g, core.Step{2, false}) == nil)
 	viewer_update(&v, &g, 0.01)
 	dt := 0.03
-	for v.walking {
+	arrived := false
+	for _ in 0 ..< 1000 {
+		if !v.walking {
+			break
+		}
 		prev := v.chaser
 		p, _ = v.playing.?
 		target := core.timed_at(&p, &g)
 		viewer_update(&v, &g, dt)
 		if !v.walking {
+			arrived = true
 			testing.expect(
 				t,
 				bits(v.chaser) == bits(core.chase(prev, target, dt)),
@@ -785,6 +790,7 @@ test_walk_arrival_chaser :: proc(t: ^testing.T) {
 			)
 		}
 	}
+	testing.expect(t, arrived, "the walk arrives in a later frame")
 	testing.expect(t, v.node.node == 2 && v.path[0].step == core.Step{2, false})
 }
 
@@ -808,4 +814,151 @@ test_goto_error_mid_walk :: proc(t: ^testing.T) {
 		t,
 		after.i == before.i && after.how_far == before.how_far && after.segment == before.segment,
 	)
+}
+
+// history_nodes: the entries' node indices.
+@(private = "file")
+history_nodes :: proc(v: ^Viewer) -> []int {
+	out := make([]int, len(v.history.entries), context.temp_allocator)
+	for e, i in v.history.entries {
+		out[i] = e.node
+	}
+	return out
+}
+
+@(test)
+test_history_push_back_forward_truncate :: proc(t: ^testing.T) {
+	g := chain_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	testing.expect(t, slice.equal(history_nodes(&v), []int{0}), "init pushes the start node")
+
+	// The walk's arrival, then N after a single step (a looping step pushes only on N).
+	testing.expect(t, viewer_goto(&v, &g, core.Entity_Node{1}) == nil)
+	run_walk(&v, &g)
+	at_1 := v.node
+	testing.expect(t, viewer_goto(&v, &g, core.Step{1, false}) == nil)
+	viewer_update(&v, &g, 5)
+	testing.expect(t, slice.equal(history_nodes(&v), []int{0, 1}), "a looping step does not push")
+	viewer_apply(&v, &g, .Arrive)
+	testing.expect(t, slice.equal(history_nodes(&v), []int{0, 1, 2}))
+	testing.expect_value(t, v.history.cursor, 2)
+	viewer_apply(&v, &g, .Back)
+	testing.expect(
+		t,
+		v.node.node == 1 && len(v.history.entries) == 3,
+		"Esc leaves the history alone",
+	)
+
+	// Back and forward jump (entry's orientation, no push); at either end nothing.
+	viewer_update(&v, &g, 0.05)
+	viewer_apply(&v, &g, .History_Back)
+	testing.expect(t, v.node == at_1 && v.history.cursor == 1 && len(v.history.entries) == 3)
+	testing.expect(t, v.playing == nil && !v.chaser_valid, "a jump: no glide")
+	viewer_apply(&v, &g, .History_Back)
+	viewer_apply(&v, &g, .History_Back)
+	testing.expect(t, v.node.node == 0 && v.history.cursor == 0)
+	viewer_apply(&v, &g, .History_Forward)
+	testing.expect(t, v.node == at_1 && v.history.cursor == 1)
+
+	// A push from the middle truncates the forward entries; a jump of `viewer_goto` pushes.
+	testing.expect(t, viewer_goto(&v, &g, core.Entity_Node{6}) == nil)
+	testing.expect(t, slice.equal(history_nodes(&v), []int{0, 1, 6}))
+	testing.expect_value(t, v.history.cursor, 2)
+	viewer_apply(&v, &g, .History_Forward)
+	testing.expect(t, v.node.node == 6 && v.history.cursor == 2)
+}
+
+@(test)
+test_history_cap :: proc(t: ^testing.T) {
+	g := test_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	// A, then B, A, B, … : 301 entries in all, the last 200 kept, so the first kept one is the 102nd (B).
+	for k in 0 ..< 300 {
+		s := core.Step{0, false} if k % 2 == 0 else core.Step{1, false}
+		testing.expect(t, viewer_goto(&v, &g, s) == nil)
+		viewer_apply(&v, &g, .Arrive)
+	}
+	testing.expect_value(t, len(v.history.entries), HISTORY_MAX)
+	testing.expect_value(t, v.history.cursor, HISTORY_MAX - 1)
+	testing.expect(
+		t,
+		v.history.entries[0].node == 1 && v.history.entries[HISTORY_MAX - 1].node == 0,
+	)
+}
+
+@(test)
+test_history_during_walk :: proc(t: ^testing.T) {
+	g := chain_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	testing.expect(t, viewer_goto(&v, &g, core.Entity_Node{1}) == nil)
+	run_walk(&v, &g)
+
+	// At the end of the history forward does nothing: the walk goes on.
+	testing.expect(t, viewer_goto(&v, &g, core.Step{3, false}) == nil)
+	testing.expect(t, into_step(&v, &g, 1))
+	viewer_apply(&v, &g, .History_Forward)
+	testing.expect(t, v.walking && v.pending != nil)
+
+	// Back from a walk 1 → 4 (then t3): the entry before 1, not 1 (ADR 0009 d9); no push, forward entries kept.
+	viewer_apply(&v, &g, .History_Back)
+	testing.expect(t, v.node.node == 0 && v.history.cursor == 0)
+	testing.expect(t, v.playing == nil && !v.walking && v.pending == nil)
+	testing.expect(t, slice.equal(history_nodes(&v), []int{0, 1}))
+	viewer_apply(&v, &g, .History_Forward)
+	testing.expect(t, v.node.node == 1 && v.history.cursor == 1)
+}
+
+@(test)
+test_history_current_entry :: proc(t: ^testing.T) {
+	g := chain_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{0}) == nil)
+	defer viewer_destroy(&v)
+	testing.expect(t, viewer_goto(&v, &g, core.Entity_Node{1}) == nil)
+	run_walk(&v, &g)
+	at_1 := v.node
+	viewer_update(&v, &g, 0.05)
+
+	// At rest: nothing (the chaser is not reset).
+	testing.expect(t, viewer_history_jump(&v, &g, 1) == nil)
+	testing.expect(t, v.node == at_1 && v.chaser_valid)
+	testing.expect(
+		t,
+		viewer_history_jump(&v, &g, 2) == nil && viewer_history_jump(&v, &g, -1) == nil,
+	)
+	testing.expect(t, v.node == at_1 && v.chaser_valid, "outside the history: nothing")
+
+	// During a walk or a step: cancelled, back to the entry, nothing pushed (plan #283 decision 7).
+	for target in ([]core.Named_Entity{core.Entity_Node{3}, core.Step{1, false}}) {
+		testing.expect(t, viewer_goto(&v, &g, target) == nil)
+		viewer_update(&v, &g, 0.05)
+		testing.expect(t, viewer_history_jump(&v, &g, 1) == nil)
+		testing.expect(t, v.node == at_1 && v.playing == nil && !v.walking)
+		testing.expect(t, slice.equal(history_nodes(&v), []int{0, 1}))
+	}
+
+	// After Esc went back from the current entry, it returns to it.
+	viewer_apply(&v, &g, .Play_Selected)
+	viewer_apply(&v, &g, .Arrive)
+	viewer_apply(&v, &g, .Back)
+	testing.expect(t, v.node == at_1 && v.history.cursor == 2)
+	testing.expect(t, viewer_history_jump(&v, &g, 2) == nil)
+	testing.expect(t, v.node.node == 2)
+}
+
+@(test)
+test_goto_rejects_reversed_one_way_step :: proc(t: ^testing.T) {
+	g := chain_graph()
+	v: Viewer
+	testing.expect(t, viewer_init(&v, &g, core.Entity_Node{1}) == nil)
+	defer viewer_destroy(&v)
+	testing.expect(t, viewer_goto(&v, &g, core.Step{0, true}) != nil)
+	testing.expect(t, viewer_set_preview(&v, &g, core.Step{0, true}) != nil)
+	testing.expect(t, v.node.node == 1 && v.playing == nil && v.preview == nil)
 }
