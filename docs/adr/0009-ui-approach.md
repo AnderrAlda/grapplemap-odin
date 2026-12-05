@@ -76,10 +76,10 @@ What the pinned toolchain offers, checked in the sources:
    **Gaining and losing focus.** The field **gains** focus with Ctrl+F, a typed `/` or a click on it (Ctrl+F and `/`
    open the panel and switch to Search first). It **loses** focus, keeping its query, with Esc; when it navigates
    (Enter, or a click on a result: the panel then switches to Position); when the tab changes; when the panel
-   collapses; and on a click outside the Search tab (clicks on the tab's own chips, refinements and result scrollbar
-   keep the focus, so typing can go on after them). A field that is not shown (panel collapsed or another tab) is
+   collapses; and on a click outside the Search tab's area (clicks on the tab's own chips, refinements and result
+   scrollbar keep the focus, so typing can go on after them). A field that is not shown (panel collapsed or another tab) is
    never focused, so after a search the phase 3/4 keys work again without an extra Esc; the help overlay covering it
-   does not count (decision 3.1: the field keeps its focus and has it again when the overlay closes).
+   does not count (decision 3.1: the field keeps its focus and receives keys again when the overlay closes).
 4. **Bindings are physical US-layout key codes; `/` and `?` are typed-character aliases.** `BINDINGS` holds
    `KeyboardKey` values. `/` (Focus_Search) and `?` (Toggle_Help) are recognised as **runes** from `GetCharPressed`
    in the routing step, outside `BINDINGS`, so they work on any layout (Spanish: `/` = Shift+7, `?` = Shift+'; a
@@ -129,9 +129,12 @@ What the pinned toolchain offers, checked in the sources:
      phase 3 behaviour.
    - **Navigating during a walk or a step** (history back/forward excepted, below) completes the current step at
      once (as N does), pushes that arrival to the history and starts the new navigation from there.
-   - **History back/forward during a walk or a step** cancel it **without completing it and without pushing**, so no
-     forward entry is truncated and Alt+→ keeps its target, and jump to the entry before/after the current one.
-     During a walk the current entry is the node it started from: arrivals are pushed only when they happen.
+   - **History back/forward during a walk or a step** (Alt+←/→, and the History tab's entries and ←/→ buttons)
+     cancel it **without completing it and without pushing**, so no forward entry is truncated and the target entry
+     still exists, and jump to that entry (for Alt+←/→, the one before/after the current one). During a walk the
+     current entry is the node it started from: arrivals are pushed only when they happen. So in a walk from A to E,
+     Alt+← goes to the entry before A, not to A (Esc returns to A). At either end of the history, back or forward
+     does nothing and the walk or step goes on.
 10. **Final keymap.** Owners: **viewer** = `viewer_apply`; **shell** = routed to the panel, camera or HUD;
     **camera** = `poll_camera_keys` / `CAMERA_RESET_KEY`; **field** = the focused search field. "Gated" = does nothing
     (or types) while the field is focused. Every new key was checked against `BINDINGS` and `CAMERA_KEYS` in
@@ -230,6 +233,7 @@ walks/history (#283) are implemented. The status stays Accepted.
   chip or refinement does not turn the next typed letters into bindings (L, M, S). The mouse table row follows.
 - **Decision 3, "not visible"**: "not shown" means panel collapsed or another tab; the help overlay does not count,
   which matches decision 3.1.
-- **Decision 9, Alt+←/→ during a walk**: they cancel the walk or step without pushing. Counting them as "navigating"
-  would push the arrival, truncate the forward entries and leave Alt+→ with no target; completing the step instead
+- **Decision 9, history back/forward during a walk** (Alt+←/→ and the History tab's entries and buttons): they
+  cancel the walk or step without pushing. Counting them as "navigating"
+  would push the arrival, truncate the forward entries and leave a forward jump with no target; completing the step instead
   would stop at a node that is in no entry and then jump anyway.

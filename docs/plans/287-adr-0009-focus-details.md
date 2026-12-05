@@ -28,7 +28,7 @@ from a closed ADR.
 4. **Amendment record**: add `## Amendment (#287), 2026-12-05` at the end of the ADR (precedent: ADR 0003's
    amendment #161) listing the three changes in one line each and why (review findings of #277). Status line
    unchanged (still Accepted).
-5. Check `docs/specs/phase-5-ux.md` says nothing contrary (lines 109, 276, 287 today: consistent; no edit expected —
+5. Check `docs/specs/phase-5-ux.md` says nothing contrary (lines 109, 276, 287 today: consistent; line 302, "Navigating during a walk or a step", gets the history exception —
    if one is needed, edit only the conflicting sentence).
 6. `changelog.d/287-adr-0009-focus-details.md` (format per `changelog.d/README.md`, validated by `./build.sh check`).
 7. Close #287 from the PR (`Closes #287`); `./build.sh ci`, skill `pr` (reviewer: opus, docs/architecture).

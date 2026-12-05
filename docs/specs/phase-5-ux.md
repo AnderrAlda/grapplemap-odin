@@ -299,7 +299,8 @@ Order: {1, 2, 3} → 4 → 5 → 6 → 7 → {8, 9} → 10.
   `outgoing`, so clicking such a node jumps.
 - **No path, or a path over 4 steps**: the viewer jumps. A jump resets the chaser like `viewer_init`, so the figure
   does not glide across the mat.
-- **Navigating during a walk or a step**: the current step completes at once (as **N** does: the end of the current
+- **Navigating during a walk or a step** (history back/forward excepted: they cancel it without pushing and jump, ADR
+  0009 decision 9): the current step completes at once (as **N** does: the end of the current
   step, not of the walk), its arrival is pushed to the history, and the new navigation starts from there. Esc during a walk returns to the walk's start node.
 - **Preview during playback**: the preview replaces what is drawn and playback state underneath continues. Leaving the
   preview (the mouse leaves the row, the field loses focus, Esc) shows the live state again.
