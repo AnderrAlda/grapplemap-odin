@@ -84,6 +84,7 @@ search_add_chip :: proc(s: ^Search_State, tag: core.Tag_Id, kind: Chip_Kind) {
 	s.version += 1
 }
 
+// search_remove_chip removes chip `index` of the `kind` list (out of range: nothing).
 search_remove_chip :: proc(s: ^Search_State, index: int, kind: Chip_Kind) {
 	list := &s.include if kind == .Include else &s.exclude
 	if index >= 0 && index < len(list) {
@@ -112,6 +113,9 @@ search_refresh :: proc(s: ^Search_State, idx: ^core.Search_Index) -> core.Error 
 	s.nodes, s.steps, s.refs = nodes, steps, refs
 	s.seen_version = s.version
 	s.selected = -1
+	if len(s.refs) == 0 {
+		s.refine_open = false // nothing to pick: a dropdown left open would be invisible and eat the next Esc
+	}
 	s.list.scroll, s.refine_list.scroll = 0, 0
 	return nil
 }
@@ -167,7 +171,8 @@ search_row_count :: proc(s: ^Search_State) -> int {
 	return n + 2 if n > 0 else 0
 }
 
-// search_row_kind: what row `row` is and, for a result, its result index (-1 for a heading).
+// search_row_kind: what row `row` (0 ≤ row < `search_row_count`) is and, for a result, its result index (-1 for a
+// heading).
 search_row_kind :: proc(s: ^Search_State, row: int) -> (kind: Search_Row_Kind, result: int) {
 	n := len(s.nodes)
 	switch {
@@ -181,6 +186,7 @@ search_row_kind :: proc(s: ^Search_State, row: int) -> (kind: Search_Row_Kind, r
 	return .Step, row - 2
 }
 
+// search_result_row: the row of result `result` (0 ≤ result < `search_result_count`).
 search_result_row :: proc(s: ^Search_State, result: int) -> int {
 	return result + 1 if result < len(s.nodes) else result + 2
 }
@@ -245,6 +251,9 @@ search_layout :: proc(
 				x, line_y = body.x, line_y + WIDGET_CHIP_HEIGHT + SEARCH_GAP
 				c = chip_layout(idx.tags[t], kind, x, line_y, width, data)
 			}
+			if line_y + WIDGET_CHIP_HEIGHT > bottom {
+				break // past the body: neither drawn nor clickable (over the HUD)
+			}
 			if c.rect.w > body.w {
 				c.rect.w = max(body.w, 0)
 				c.close.x = c.rect.x + c.rect.w - c.close.w
@@ -295,7 +304,9 @@ Search_Event :: struct {
 
 // search_update applies one frame to the tab: the typed text, Esc (closes an open dropdown and keeps the field),
 // the mouse (field, chip `×`, refine button and dropdown, result rows: a click goes there), ↑/↓ and Enter. Clicks on
-// chips, the dropdown and the list keep the focus (ADR 0009 amendment #287). Pure.
+// chips, the dropdown and the list keep the focus (ADR 0009 amendment #287). `focused` is the focus after this
+// frame's `route` (`routed.focus.field_focused`), so the runes typed after a `/` in the same frame are kept; on an
+// Esc frame it is already false. Pure.
 search_update :: proc(
 	s: ^Search_State,
 	idx: ^core.Search_Index,
@@ -337,7 +348,7 @@ search_update :: proc(
 	list_mouse, list_wheel := m, wheel
 	if over_dropdown {
 		list_mouse, list_wheel = {
-				pos = {l.dropdown.x - 1, l.dropdown.y - 1},
+				pos = {min(f32), min(f32)},
 			}, 0
 	}
 	if s.refine_open {
@@ -352,6 +363,7 @@ search_update :: proc(
 		)
 		s.refine_list.selected = -1 // a pick closes the dropdown; no row stays highlighted
 		if clicked >= 0 && clicked < len(s.refs) {
+			// Only x matters: a 1-px row at the mouse reuses the parts' columns.
 			row := Rect{l.dropdown.x, m.pos.y, l.dropdown.w, 1}
 			_, plus, minus := search_refine_parts(row)
 			kind: Maybe(Chip_Kind)
@@ -416,6 +428,7 @@ search_update :: proc(
 }
 
 // search_row_text is a result row as `p<N> desc` / `t<N> desc` (first line, `\n` as a space), temp allocator.
+@(private = "file")
 search_row_text :: proc(s: ^Search_State, g: ^core.Graph, result: int) -> string {
 	switch t in search_target(s, result) {
 	case core.Entity_Node:
@@ -428,6 +441,7 @@ search_row_text :: proc(s: ^Search_State, g: ^core.Graph, result: int) -> string
 }
 
 // search_row_tags: the own tags of a result (a transition's, not its ends').
+@(private = "file")
 search_row_tags :: proc(s: ^Search_State, idx: ^core.Search_Index, result: int) -> []core.Tag_Id {
 	if result < len(s.nodes) {
 		return idx.nodes[s.nodes[result]].tags
@@ -603,7 +617,9 @@ search_draw :: proc(
 	}
 	if s.refine_open {
 		draw_list(s.refine_list, len(s.refs), PANEL_ROW_HEIGHT, l.dropdown, draw_refine_row, &ctx)
-		ctx.tip = "" // the hovered result is under the dropdown
+		if rect_contains(l.dropdown, m.pos) {
+			ctx.tip = "" // the hovered result is under the dropdown
+		}
 	}
 	if ctx.tip != "" {
 		sw := f32(rl.GetScreenWidth())

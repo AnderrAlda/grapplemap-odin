@@ -61,7 +61,11 @@ fixture_init :: proc(t: ^testing.T, f: ^Fixture) -> bool {
 		return false
 	}
 	search_state_init(&f.s)
-	return testing.expect_value(t, search_refresh(&f.s, &f.idx), nil)
+	if !testing.expect_value(t, search_refresh(&f.s, &f.idx), nil) {
+		fixture_destroy(f)
+		return false
+	}
+	return true
 }
 
 @(private = "file")
@@ -136,6 +140,15 @@ test_search_refresh :: proc(t: ^testing.T) {
 	testing.expect(t, slice.equal(f.s.steps, want_s))
 	refs, _ := core.refinements(&f.idx, q, want_n, want_s, context.temp_allocator)
 	testing.expect(t, slice.equal(f.s.refs, refs))
+
+	// A query with nothing to refine closes the dropdown (it would be invisible and eat the next Esc).
+	f.s.refine_open = true
+	search_remove_chip(&f.s, 0, .Include)
+	text_field_destroy(&f.s.field)
+	type_text(&f, "mount")
+	testing.expect_value(t, search_refresh(&f.s, &f.idx), nil)
+	testing.expect_value(t, len(f.s.refs), 0)
+	testing.expect(t, !f.s.refine_open)
 }
 
 @(test)
@@ -345,7 +358,8 @@ test_search_update :: proc(t: ^testing.T) {
 	ev = upd(&f, body, false, {}, press({l.field.x + 5, l.field.y + 5}))
 	testing.expect_value(t, ev.focus_field, true)
 
-	// Refine: open, pick `-` of the first refinement (covering the results), no navigation; Esc closes and keeps focus.
+	// Refine: open, pick `-` of the second refinement, over a result row: the list under the dropdown sees no hover
+	// and no press, also on the frame the pick closes it. Esc closes the dropdown and keeps the focus.
 	refine := [2]f32{l.refine.x + 5, l.refine.y + 5}
 	upd(&f, body, true, {}, press(refine))
 	upd(&f, body, true, {}, {pos = refine, released = true})
@@ -354,27 +368,31 @@ test_search_update :: proc(t: ^testing.T) {
 	_, _, minus := search_refine_parts(
 		{l.dropdown.x, l.dropdown.y, l.dropdown.w, PANEL_ROW_HEIGHT},
 	)
-	tag := f.s.refs[0].tag
-	ev = upd(&f, body, true, {}, press({minus.x + 5, minus.y + 5}))
+	over := [2]f32{minus.x + 5, minus.y + 1.5 * PANEL_ROW_HEIGHT}
+	testing.expect(t, rect_contains(l.results, over) && len(f.s.refs) >= 2)
+	ev = upd(&f, body, true, {}, {pos = over})
+	testing.expect_value(t, f.s.list.hovered, -1)
+	testing.expect_value(t, ev.preview, nil)
+	tag := f.s.refs[1].tag
+	ev = upd(&f, body, true, {}, press(over))
 	testing.expect_value(t, ev.goto, nil)
+	testing.expect_value(t, f.s.list.hovered, -1)
 	testing.expect(t, !f.s.refine_open)
 	testing.expect(t, slice.equal(f.s.exclude[:], []core.Tag_Id{tag}))
 	testing.expect_value(t, f.s.seen_version, f.s.version) // searched in the same frame
 
-	l = search_layout(body, &f.s, &f.idx, fake_width, nil) // the chip line moved the button down
-	refine = {l.refine.x + 5, l.refine.y + 5}
-	upd(&f, body, true, {}, press(refine))
-	upd(&f, body, true, {}, {pos = refine, released = true})
-	testing.expect(t, f.s.refine_open)
-	ev = upd(&f, body, true, {esc = true}, away)
-	testing.expect(t, !f.s.refine_open)
-	testing.expect_value(t, ev.focus_field, true)
-	ev = upd(&f, body, true, {esc = true}, away) // a second Esc is the field's (route already unfocused it)
-	testing.expect_value(t, ev.focus_field, nil)
-
-	// The chip's × removes it.
+	// The chip's × removes it (excluding guard left nothing to refine).
 	l = search_layout(body, &f.s, &f.idx, fake_width, nil)
 	x := l.chips[0].layout.close
 	upd(&f, body, true, {}, press({x.x + 2, x.y + 2}))
 	testing.expect_value(t, len(f.s.exclude), 0)
+
+	upd(&f, body, true, {}, press(refine))
+	upd(&f, body, true, {}, {pos = refine, released = true})
+	testing.expect(t, f.s.refine_open)
+	ev = upd(&f, body, false, {esc = true}, away) // route already unfocused the field on this Esc
+	testing.expect(t, !f.s.refine_open)
+	testing.expect_value(t, ev.focus_field, true)
+	ev = upd(&f, body, false, {esc = true}, away) // a second Esc is the field's
+	testing.expect_value(t, ev.focus_field, nil)
 }
