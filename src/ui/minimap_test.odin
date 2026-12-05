@@ -223,7 +223,7 @@ test_minimap_alone :: proc(t: ^testing.T) {
 @(test)
 test_minimap_node_and_edge_sets :: proc(t: ^testing.T) {
 	// 0 → 1 → 2 → 3 (3 is out at depth 3); 0 ⇄ 4 bidirectional; 5 → 0 a tap (5 excluded); 4 → 6 against direction
-	// (6 → 4) still in; 1 → 1 self-loop not drawn; 2 → 4 inside the set.
+	// (6 → 4) still in; 1 → 1 self-loop not drawn; 2 → 4 inside the set; 4 → 1 a tap with both ends inside (not drawn).
 	g := mm_graph(
 		7,
 		[]Link {
@@ -235,6 +235,7 @@ test_minimap_node_and_edge_sets :: proc(t: ^testing.T) {
 			{from = 6, to = 4},
 			{from = 1, to = 1},
 			{from = 2, to = 4},
+			{from = 4, to = 1, tap = true},
 		},
 	)
 	mm := minimap_init()

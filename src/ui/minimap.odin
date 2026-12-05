@@ -106,6 +106,8 @@ minimap_force_layout :: proc(
 	err: core.Error,
 ) {
 	n := len(rings)
+	// Scratch first: nothing of `allocator` is live when an error returns.
+	disp := make([][2]f64, n, context.temp_allocator) or_return
 	pos = make([][2]f64, n, allocator) or_return
 	if n <= 1 {
 		return
@@ -128,7 +130,6 @@ minimap_force_layout :: proc(
 	}
 
 	k := math.sqrt(1 / f64(n))
-	disp := make([][2]f64, n, context.temp_allocator) or_return
 	for it in 0 ..< MINIMAP_ITERATIONS {
 		for &d in disp {
 			d = {}
