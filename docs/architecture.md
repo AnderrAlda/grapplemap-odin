@@ -10,7 +10,7 @@ What exists or is decided today. Pieces that arrive later are marked with their 
 | `src` (`main`) | entry point: `App_State`, args, tracking allocator (`src/main.odin`); window and viewer loop (`src/viewer_app.odin`) | viewer (phase 3, modern look phase 4) |
 | `src/core` | data model, `GrappleMap.txt` parser, graph, transforms, interpolation, playback. No raylib, no file system: parsers take `[]byte`/`string` (`src/core/CLAUDE.md`) | 2 |
 | `src/render` | draws `core` structures read-only, never mutates them: the reference path and the modern SDF path ([Render paths](#render-paths); `src/render/CLAUDE.md`) | 3, 4 |
-| `src/ui` | viewer logic (`Viewer`: transitions, playback, arrive/back, mirror/swap), key bindings and camera controls as data, hand-drawn HUD (widgets, bar, caption, transition list) and the bundled font; logic separated from drawing (`src/ui/CLAUDE.md`) | 3+ |
+| `src/ui` | viewer logic (`Viewer`: transitions, playback, arrive/back, mirror/swap), key bindings and camera controls as data, hand-drawn HUD (widgets, bar, caption) and the side panel (Position tab: description, tags, transition lists) and the bundled font; logic separated from drawing (`src/ui/CLAUDE.md`) | 3+ |
 | `src/editor` | editing of our own graph (own JSON format, [ADR 0005](adr/0005-json-format.md)), commands with undo/redo (`src/editor/CLAUDE.md`) | 6 |
 
 ```
@@ -41,9 +41,9 @@ GrappleMap.txt (bytes) ──► parser ──► graph (arena) ──► transf
    The original's axes are used as-is, with no swap or flip ([ADR 0004](adr/0004-axes-and-units.md)); how the
    body is drawn is [ADR 0006](adr/0006-body-rendering.md).
 6. **Viewer** (phase 3): `main` (`src/viewer_app.odin`) owns the window and the frame loop; per frame it feeds the
-   keyboard (`gather_frame_input`) to `ui.route` (phase 5 focus routing, ADR 0009 d3), whose actions go to `ui.viewer_apply` or, for `ui.SHELL_ACTIONS`, to the shell's `shell_apply`; the mouse and the routed camera keys go to `ui.camera_apply`, then the HUD's mouse
+   keyboard (`gather_frame_input`) to `ui.route` (phase 5 focus routing, ADR 0009 d3), whose actions go to `ui.viewer_apply` or, for `ui.SHELL_ACTIONS`, to the shell's `shell_apply`; the mouse and the routed camera keys go to `ui.camera_apply`, then the panel's mouse (`ui.panel_update`; the scene is drawn in the panel's `scene` rect through the GL viewport, laid out in screen units and set in render pixels) and the HUD's mouse
    (`ui.hud_update`, same `viewer_apply`/`viewer_scrub*` path), then `ui.viewer_update(dt)` returns the position to show, `render.camera_follow` smooths the camera and
-   `render.modern_draw_scene` (default; V toggles) or `render.draw_scene` (reference, and the fallback if the modern path fails to init) draws it, and `ui.hud_draw` draws the HUD on top. `ui` holds the logic (no drawing); `render` never knows the viewer.
+   `render.modern_draw_scene` (default; V toggles) or `render.draw_scene` (reference, and the fallback if the modern path fails to init) draws it, and `ui.hud_draw` and `ui.panel_draw` draw the HUD and the panel on top. `ui` holds the logic (no drawing); `render` never knows the viewer.
    Debug builds only: `--actions M,S,Tab` replays `ui.ACTION_NAMES` on the first frame through `ui.route` (`Frame_Input.scripted`), the keys' path, and
    `--screenshot <file>` saves the last frame (`rl.LoadImageFromScreen`); both produce `docs/screenshots/` and are rejected in release builds.
 

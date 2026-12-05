@@ -14,8 +14,6 @@ HUD_TIP_HEIGHT :: 22
 HUD_CAPTION_HEIGHT :: 30
 HUD_BUTTON_HEIGHT :: 28
 HUD_ROW_HEIGHT :: 26
-HUD_LIST_MAX_ROWS :: 10
-HUD_LIST_WIDTH :: 340
 HUD_PLAY_WIDTH :: 64
 HUD_STEP_WIDTH :: 28
 HUD_SPEED_WIDTH :: 48
@@ -28,19 +26,17 @@ HUD_ROW_SELECTED_COLOR :: rl.Color{64, 130, 220, 235}
 HUD_ROW_HOVER_COLOR :: rl.Color{52, 58, 74, 235}
 
 Hud_Layout :: struct {
-	bar, tip, caption, list:           Rect,
+	bar, tip, caption:                 Rect,
 	play, scrub:                       Rect,
 	speed_down, speed_label, speed_up: Rect,
 	loop, mirror, swap:                Rect,
-	row_h:                             f32,
-	first_row, rows:                   int, // visible window of the transition list
 }
 
-// hud_layout places every element for a `screen_w`×`screen_h` window, a list of `options` rows and the row to keep in
-// view. Pure. In a tiny window the slider shrinks to nothing and the buttons may run off-screen, but no rect has a
-// negative size and the caption/list stay above the bar.
-hud_layout :: proc(screen_w, screen_h: f32, options, selected: int) -> (l: Hud_Layout) {
-	sw, sh := max(screen_w, 0), max(screen_h, 0)
+// hud_layout places every element inside `scene`, the part of the window the 3D view uses (the panel, when open and
+// not overlaying, takes the rest). Pure. In a tiny scene the slider shrinks to nothing and the buttons may run
+// off-screen, but no rect has a negative size and the caption stays above the bar.
+hud_layout :: proc(scene: Rect) -> (l: Hud_Layout) {
+	sw, sh := max(scene.w, 0), max(scene.h, 0)
 	l.tip = {0, max(sh - HUD_TIP_HEIGHT, 0), sw, min(HUD_TIP_HEIGHT, sh)}
 	l.bar = {0, max(l.tip.y - HUD_BAR_HEIGHT, 0), sw, min(HUD_BAR_HEIGHT, l.tip.y)}
 	by := l.bar.y + (l.bar.h - HUD_BUTTON_HEIGHT) / 2
@@ -79,47 +75,28 @@ hud_layout :: proc(screen_w, screen_h: f32, options, selected: int) -> (l: Hud_L
 
 	cy := min(f32(HUD_PAD), l.bar.y)
 	l.caption = {HUD_PAD, cy, max(sw - 2 * HUD_PAD, 0), clamp(l.bar.y - cy, 0, HUD_CAPTION_HEIGHT)}
-	l.row_h = HUD_ROW_HEIGHT
-	top := l.caption.y + l.caption.h + HUD_PAD
-	fit := max(int((l.bar.y - HUD_PAD - top) / HUD_ROW_HEIGHT), 0)
-	l.rows = min(options, HUD_LIST_MAX_ROWS, fit)
-	l.first_row = clamp(selected - l.rows / 2, 0, max(options - l.rows, 0))
-	lw := min(f32(HUD_LIST_WIDTH), max(sw - 2 * HUD_PAD, 0))
-	l.list = {sw - HUD_PAD - lw, top, lw, f32(l.rows) * HUD_ROW_HEIGHT}
-	return
-}
 
-// hud_row_at is the option index under `p`, or -1.
-hud_row_at :: proc(l: Hud_Layout, p: [2]f32) -> int {
-	if l.rows == 0 || !rect_contains(l.list, p) {
-		return -1
+	// Everything above was placed from the origin: move it to the scene.
+	for r in ([]^Rect{&l.bar, &l.tip, &l.caption, &l.play, &l.scrub, &l.speed_down, &l.speed_label, &l.speed_up, &l.loop, &l.mirror, &l.swap}) {
+		r.x += scene.x
+		r.y += scene.y
 	}
-	return l.first_row + int((p.y - l.list.y) / l.row_h)
+	return
 }
 
 Hud :: struct {
 	play, speed_down, speed_up, loop, mirror, swap: Button_State,
 	scrub:                                          Slider_State,
-	row:                                            Button_State,
-	last_row:                                       int,
-	last_click:                                     f64,
 	captures:                                       bool, // a press that started on the HUD owns the mouse until release
 }
 
 hud_init :: proc(h: ^Hud) {
-	h^ = {
-		last_row = -1,
-	}
+	h^ = {}
 }
 
 // hud_over is true when `p` is over any HUD element.
 hud_over :: proc(l: Hud_Layout, p: [2]f32) -> bool {
-	return(
-		rect_contains(l.bar, p) ||
-		rect_contains(l.tip, p) ||
-		rect_contains(l.caption, p) ||
-		rect_contains(l.list, p) \
-	)
+	return rect_contains(l.bar, p) || rect_contains(l.tip, p) || rect_contains(l.caption, p)
 }
 
 // hud_captures_mouse: the camera must ignore the mouse (drag and wheel) this frame.
@@ -128,14 +105,13 @@ hud_captures_mouse :: proc(h: ^Hud, l: Hud_Layout, p: [2]f32) -> bool {
 }
 
 // hud_update applies this frame's mouse to the viewer through the same paths as the keys. Call after the key
-// actions and before `viewer_update`. `now` is the time in seconds (double clicks).
+// actions and before `viewer_update`.
 hud_update :: proc(
 	h: ^Hud,
 	v: ^Viewer,
 	g: ^core.Graph,
 	l: Hud_Layout,
 	m: Mouse_State,
-	now: f64,
 ) -> core.Error {
 	if m.pressed {
 		h.captures = hud_over(l, m.pos)
@@ -178,17 +154,6 @@ hud_update :: proc(
 		h.scrub = {}
 	}
 
-	if m.pressed {
-		if row := hud_row_at(l, m.pos); row >= 0 && row < len(v.options) {
-			v.selected = row
-			if row == h.last_row && now - h.last_click <= HUD_DOUBLE_CLICK_SECONDS {
-				viewer_apply(v, g, .Play_Selected) or_return
-				h.last_row = -1
-			} else {
-				h.last_row, h.last_click = row, now
-			}
-		}
-	}
 	return nil
 }
 
@@ -362,17 +327,4 @@ hud_draw :: proc(font: rl.Font, v: ^Viewer, g: ^core.Graph, l: Hud_Layout, m: Mo
 	draw_toggle(font, l.loop, "Loop", v.loop, m)
 	draw_toggle(font, l.mirror, "Mirror", v.mirror, m)
 	draw_toggle(font, l.swap, "Swap", v.swap, m)
-
-	for i in 0 ..< l.rows {
-		idx := l.first_row + i
-		r := Rect{l.list.x, l.list.y + f32(i) * l.row_h, l.list.w, l.row_h}
-		color := HUD_PANEL_COLOR
-		if idx == v.selected {
-			color = HUD_ROW_SELECTED_COLOR
-		} else if rect_contains(r, m.pos) {
-			color = HUD_ROW_HOVER_COLOR
-		}
-		rl.DrawRectangleRec({r.x, r.y, r.w, r.h}, color)
-		draw_text_fit(font, hud_option_text(g, v.options[idx]), r, HUD_TEXT_COLOR)
-	}
 }

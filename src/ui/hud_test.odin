@@ -47,12 +47,11 @@ hud_graph :: proc() -> core.Graph {
 }
 
 @(private = "file")
-all_rects :: proc(l: Hud_Layout) -> [14]Rect {
+all_rects :: proc(l: Hud_Layout) -> [11]Rect {
 	return {
 		l.bar,
 		l.tip,
 		l.caption,
-		l.list,
 		l.play,
 		l.scrub,
 		l.speed_down,
@@ -61,30 +60,41 @@ all_rects :: proc(l: Hud_Layout) -> [14]Rect {
 		l.loop,
 		l.mirror,
 		l.swap,
-		{},
-		{},
 	}
 }
 
 @(test)
 test_hud_layout_sizes :: proc(t: ^testing.T) {
 	for size in ([][2]f32{{1280, 720}, {200, 100}, {0, 0}, {50, 30}}) {
-		l := hud_layout(size.x, size.y, 30, 5)
+		l := hud_layout({0, 0, size.x, size.y})
 		for r in all_rects(l) {
 			testing.expectf(t, r.w >= 0 && r.h >= 0, "negative rect %v at %v", r, size)
 		}
-		// caption and list never reach the bar
-		testing.expect(t, l.list.h == 0 || l.list.y + l.list.h <= l.bar.y)
+		// the caption never reaches the bar
 		testing.expect(t, l.caption.y + l.caption.h <= l.bar.y)
 	}
-	l := hud_layout(1280, 720, 30, 5)
-	testing.expect_value(t, l.rows, HUD_LIST_MAX_ROWS)
+	l := hud_layout({0, 0, 1280, 720})
 	testing.expect(t, l.bar.y + l.bar.h <= l.tip.y)
 }
 
 @(test)
+test_hud_layout_follows_scene :: proc(t: ^testing.T) {
+	l := hud_layout({340, 0, 940, 720})
+	for r in all_rects(l) {
+		testing.expectf(
+			t,
+			r.x >= 340 && r.x + r.w <= 1280 + 0.01 || r.w == 0,
+			"rect %v leaves the scene",
+			r,
+		)
+	}
+	testing.expect_value(t, l.bar.x, 340)
+	testing.expect_value(t, l.bar.w, 940)
+}
+
+@(test)
 test_hud_layout_knob_fits :: proc(t: ^testing.T) {
-	l := hud_layout(1280, 720, 0, 0)
+	l := hud_layout({0, 0, 1280, 720})
 	// the slider rect holds the whole knob height and its overhang stays inside the bar and off the neighbours
 	testing.expect(t, l.scrub.h >= 2 * HUD_KNOB_RADIUS)
 	left := l.scrub.x - HUD_KNOB_RADIUS
@@ -94,31 +104,16 @@ test_hud_layout_knob_fits :: proc(t: ^testing.T) {
 	testing.expect(t, l.scrub.y >= l.bar.y && l.scrub.y + l.scrub.h <= l.bar.y + l.bar.h)
 }
 
-@(test)
-test_hud_layout_scroll_keeps_selected :: proc(t: ^testing.T) {
-	for sel in ([]int{0, 15, 29}) {
-		l := hud_layout(1280, 720, 30, sel)
-		testing.expectf(
-			t,
-			sel >= l.first_row && sel < l.first_row + l.rows,
-			"selected %d outside [%d, %d)",
-			sel,
-			l.first_row,
-			l.first_row + l.rows,
-		)
-	}
-}
-
 @(private = "file")
 center :: proc(r: Rect) -> [2]f32 {
 	return {r.x + r.w / 2, r.y + r.h / 2}
 }
 
 @(private = "file")
-click :: proc(h: ^Hud, v: ^Viewer, g: ^core.Graph, l: Hud_Layout, r: Rect, now := 0.0) {
+click :: proc(h: ^Hud, v: ^Viewer, g: ^core.Graph, l: Hud_Layout, r: Rect) {
 	p := center(r)
-	hud_update(h, v, g, l, {pos = p, down = true, pressed = true}, now)
-	hud_update(h, v, g, l, {pos = p, released = true}, now)
+	hud_update(h, v, g, l, {pos = p, down = true, pressed = true})
+	hud_update(h, v, g, l, {pos = p, released = true})
 }
 
 @(test)
@@ -129,7 +124,7 @@ test_hud_buttons :: proc(t: ^testing.T) {
 	testing.expect_value(t, viewer_init(&v, &g, core.Entity_Node{node = 0}), nil)
 	h: Hud
 	hud_init(&h)
-	l := hud_layout(1280, 720, len(v.options), v.selected)
+	l := hud_layout({0, 0, 1280, 720})
 
 	click(&h, &v, &g, l, l.mirror)
 	testing.expect(t, v.mirror)
@@ -156,42 +151,24 @@ test_hud_scrub :: proc(t: ^testing.T) {
 	testing.expect_value(t, viewer_init(&v, &g, core.Step{seq = 0}), nil)
 	h: Hud
 	hud_init(&h)
-	l := hud_layout(1280, 720, len(v.options), v.selected)
+	l := hud_layout({0, 0, 1280, 720})
 	mid := center(l.scrub)
-	hud_update(&h, &v, &g, l, {pos = mid, down = true, pressed = true}, 0)
+	hud_update(&h, &v, &g, l, {pos = mid, down = true, pressed = true})
 	testing.expect(t, v.scrubbing && v.paused)
 	testing.expect(t, h.captures)
-	hud_update(&h, &v, &g, l, {pos = {l.scrub.x + l.scrub.w + 300, mid.y}, down = true}, 0)
+	hud_update(&h, &v, &g, l, {pos = {l.scrub.x + l.scrub.w + 300, mid.y}, down = true})
 	testing.expect(t, v.scrubbing)
 	testing.expect(t, hud_scrub_value(&v, &g) > 0.9)
-	hud_update(&h, &v, &g, l, {pos = mid, released = true}, 0)
+	hud_update(&h, &v, &g, l, {pos = mid, released = true})
 	testing.expect(t, !v.scrubbing && v.paused)
 	testing.expect(t, !h.captures)
-}
-
-@(test)
-test_hud_list_select_and_double_click :: proc(t: ^testing.T) {
-	g := hud_graph()
-	v: Viewer
-	defer viewer_destroy(&v)
-	testing.expect_value(t, viewer_init(&v, &g, core.Entity_Node{node = 0}), nil)
-	h: Hud
-	hud_init(&h)
-	l := hud_layout(1280, 720, len(v.options), v.selected)
-	row := Rect{l.list.x, l.list.y, l.list.w, l.row_h}
-	click(&h, &v, &g, l, row, 1.0)
-	_, playing := v.playing.?
-	testing.expect(t, !playing && v.selected == 0)
-	click(&h, &v, &g, l, row, 1.2)
-	_, playing = v.playing.?
-	testing.expect(t, playing)
 }
 
 @(test)
 test_hud_captures_mouse :: proc(t: ^testing.T) {
 	h: Hud
 	hud_init(&h)
-	l := hud_layout(1280, 720, 1, 0)
+	l := hud_layout({0, 0, 1280, 720})
 	testing.expect(t, hud_captures_mouse(&h, l, center(l.play)))
 	testing.expect(t, !hud_captures_mouse(&h, l, {640, 300}))
 }
