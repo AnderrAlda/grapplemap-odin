@@ -9,7 +9,7 @@ import rl "vendor:raylib"
 
 HELP_TITLE :: "Help - Esc, F1 or ? to close"
 HELP_ALIAS_LABEL :: "F1 or ?"
-HELP_SEARCH_ALIAS :: " or /" // after the Focus_Search binding: "Ctrl+F or /"
+HELP_ALIAS_JOIN :: " or " // the Focus_Search binding, then `SEARCH_ALIAS`: "Ctrl+F or /"
 HELP_KEY_GAP :: 24 // between the key column and the text column
 HELP_SCRIM_COLOR :: rl.Color{0, 0, 0, 140}
 HELP_HEADING_COLOR :: rl.Color{64, 130, 220, 255}
@@ -112,7 +112,8 @@ binding_keys :: proc(b: Binding) -> string {
 		return HELP_ALIAS_LABEL
 	}
 	if b.action == .Focus_Search {
-		strings.write_string(&sb, HELP_SEARCH_ALIAS)
+		strings.write_string(&sb, HELP_ALIAS_JOIN)
+		strings.write_rune(&sb, SEARCH_ALIAS)
 	}
 	return strings.to_string(sb)
 }

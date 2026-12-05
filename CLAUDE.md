@@ -17,7 +17,7 @@ Tras clonar: `git submodule update --init` (lo hace `./build.sh setup`) para ten
 - `assets/` fuentes y shaders de terceros (registro en `docs/ASSETS.md`) · `reference/GrappleMap` original, SOLO LECTURA · `tests/golden` imágenes de referencia · `tests/fixtures`
 - `bench/` paquete `bench`: tiempo de carga de la BD completa (`./build.sh bench`; necesita el submódulo)
 - `bench/render` paquete `bench_render`: tiempo por frame de `t337` en el render de referencia y el moderno, en un framebuffer propio de 1920×1080 MSAA 4× (el tamaño de la ventana no cuenta), con el tiempo de GPU por pasada del moderno (`./build.sh bench-render`; necesita pantalla y el submódulo; p50/p95 frente a 16,6 ms)
-- `./build.sh smoke`: el visor en debug sobre la BD real bajo Xvfb (`--show t337/p96`, defecto); lo ejecuta el job `build` de CI (ubuntu, debug); no forma parte de `ci` (necesita X y el submódulo)
+- `./build.sh smoke`: el visor en debug sobre la BD real bajo Xvfb (`--show t337/p96`, defecto, y `--show p96 --actions P,P,CtrlF`: panel cerrado → Ctrl+F lo abre en Search); lo ejecuta el job `build` de CI (ubuntu, debug); no forma parte de `ci` (necesita X y el submódulo)
 - `tests/golden_runner` paquete `golden_runner`: el test de imágenes golden (`./build.sh test-golden [--update]`, en la imagen de `tools/golden`; compara píxeles decodificados con `tests/golden/*.png`; `--update` solo con mi OK) · `set.odin` es la lista de casos
 - `tests/fidelity` paquete `fidelity`: `core` contra el oráculo (muestra; `GM_ORACLE_DIR=<dump completo>` para el completo); necesita el submódulo
 - `tools/oracle` Dockerfile que compila el original (oráculo, amd64) · `sample.tsv` (muestra) · `images.tsv` (imágenes) · ver su README

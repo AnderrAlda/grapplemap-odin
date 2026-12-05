@@ -47,18 +47,21 @@ PANEL_TAB_LABELS := [Panel_Tab]string {
 }
 
 Panel :: struct {
-	open:          bool,
-	tab:           Panel_Tab,
-	from_list:     List_State, // "You come from" (the node's `incoming`)
-	to_list:       List_State, // "You can go to" (the node's `outgoing`)
-	captures:      bool, // a press that started on the panel owns the mouse until release
-	seen_node:     int, // what the lists were last scrolled for
-	seen_selected: int,
-	history_list:  List_State, // row 0 = the newest entry
-	seen_cursor:   int, // the history entry and length the list was last scrolled for (a push keeps row 0)
-	seen_len:      int,
-	history_back:  Button_State,
-	history_next:  Button_State,
+	open:             bool,
+	tab:              Panel_Tab,
+	from_list:        List_State, // "You come from" (the node's `incoming`)
+	to_list:          List_State, // "You can go to" (the node's `outgoing`)
+	captures:         bool, // a press that started on the panel owns the mouse until release
+	seen_node:        int, // what the lists were last scrolled for
+	seen_selected:    int,
+	history_list:     List_State, // row 0 = the newest entry
+	seen_cursor:      int, // the history entry and length the list was last scrolled for (a push keeps row 0)
+	seen_len:         int,
+	history_back:     Button_State,
+	history_next:     Button_State,
+	// Until this time the Position lists ignore presses: the second click of a double click on a search result would
+	// otherwise land on the Position row now under the mouse and select it.
+	goto_guard_until: f64,
 }
 
 // panel_init: open, on the Position tab (spec "Start-up").
@@ -383,9 +386,14 @@ panel_update :: proc(
 			) or_return
 			if search.event.goto != nil {
 				p.tab = .Position
+				p.goto_guard_until = now + HUD_DOUBLE_CLICK_SECONDS
 			}
 		}
 	case .Position:
+		m := m
+		if now < p.goto_guard_until {
+			m.pressed = false
+		}
 		pl := position_layout(l.body, c)
 		if v.node.node != p.seen_node {
 			p.from_list.scroll, p.to_list.scroll = 0, 0

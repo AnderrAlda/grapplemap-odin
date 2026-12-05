@@ -434,7 +434,7 @@ test_panel_search_tab_goto :: proc(t: ^testing.T) {
 	f: Fixture
 	defer viewer_destroy(&f.v)
 	fixture_init(t, &f)
-	f.g.named_count = 1
+	f.g.named_count = 1 // node 0 is named, node 1 anonymous: the first result is node 0
 	idx, err := core.search_index_build(&f.g)
 	testing.expect_value(t, err, nil)
 	defer core.search_index_destroy(&idx)
@@ -456,6 +456,27 @@ test_panel_search_tab_goto :: proc(t: ^testing.T) {
 	testing.expect_value(t, ctx.event.focus_field, false)
 	testing.expect_value(t, f.p.tab, Panel_Tab.Position)
 	testing.expect(t, slice.equal(s.steps, []int{0, 1, 2}))
+
+	// The second click of a double click on the result lands on Position: it must not select the row under it.
+	pl := position_layout(f.l.body, c)
+	row := center(row_rect(pl.to_view, 1))
+	before := f.v.selected
+	fixture_update(
+		t,
+		&f,
+		{pos = row, down = true, pressed = true},
+		now = HUD_DOUBLE_CLICK_SECONDS / 2,
+	)
+	testing.expect_value(t, f.v.selected, before)
+	fixture_update(t, &f, {pos = row, released = true}, now = HUD_DOUBLE_CLICK_SECONDS / 2)
+	fixture_update(
+		t,
+		&f,
+		{pos = row, down = true, pressed = true},
+		now = 2 * HUD_DOUBLE_CLICK_SECONDS,
+	)
+	testing.expect_value(t, f.v.selected, c.to_rows[1])
+	fixture_update(t, &f, {pos = row, released = true}, now = 2 * HUD_DOUBLE_CLICK_SECONDS)
 
 	// The panel's tab bar has Search first.
 	tabs := tabs_layout(f.l.tabs, len(Panel_Tab))

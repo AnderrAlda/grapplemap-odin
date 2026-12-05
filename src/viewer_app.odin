@@ -170,8 +170,7 @@ preset_for_action :: proc(a: ui.Action) -> (p: ui.Camera_Preset, ok: bool) {
 
 // shell_apply runs one of `ui.SHELL_ACTIONS`: the panel toggle, the search focus (opens the panel on Search) and the
 // camera presets; `Toggle_Help` needs nothing (`route` already toggled `Focus.help_open`, which the frame draws). A
-// preset is returned,
-// not started: the frame starts it after its input cancelled any running ease, so a held arrow or a drag does not
+// preset is returned, not started: the frame starts it after its input cancelled any running ease, so a held arrow or a drag does not
 // swallow the key press.
 @(private = "file")
 shell_apply :: proc(
@@ -214,6 +213,17 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		fmt.eprintln(format_load_error(err, context.temp_allocator))
 		return EXIT_LOAD_ERROR
 	}
+	// Before the window: it needs no GL, and a failure does not flash a window.
+	search_idx, idx_err := core.search_index_build(g)
+	if idx_err != nil {
+		fmt.eprintln(format_load_error(idx_err, context.temp_allocator))
+		return EXIT_LOAD_ERROR
+	}
+	defer core.search_index_destroy(&search_idx)
+	search: ui.Search_State
+	ui.search_state_init(&search)
+	defer ui.search_state_destroy(&search)
+
 	if !open_window(state) {
 		return EXIT_RENDER_ERROR
 	}
@@ -240,16 +250,6 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		hot: render.Hot_Reload
 		render.hot_reload_init(&hot, render.HOT_RELOAD_SHADER_DIR, rl.GetTime())
 	}
-
-	search_idx, idx_err := core.search_index_build(g)
-	if idx_err != nil {
-		fmt.eprintln(format_load_error(idx_err, context.temp_allocator))
-		return EXIT_LOAD_ERROR
-	}
-	defer core.search_index_destroy(&search_idx)
-	search: ui.Search_State
-	ui.search_state_init(&search)
-	defer ui.search_state_destroy(&search)
 
 	codepoints := ui.font_codepoints(g)
 	defer delete(codepoints)
