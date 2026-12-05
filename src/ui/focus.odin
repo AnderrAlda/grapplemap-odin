@@ -26,10 +26,9 @@ Key_Press :: struct {
 	mods: bit_set[Modifier],
 }
 
-// Frame_Input is one frame of keyboard input, filled once by the shell. `paste` is the clipboard when Ctrl+V was
-// pressed ("" otherwise). `scripted` are `--actions` (debug builds): `route` turns each into its binding's key press
-// and routes it after the real presses, so it takes exactly the path of the key.
-// TODO(#280): the shell fills it from raylib in the wiring PR (`gather_frame_input`); today it calls `poll_actions`.
+// Frame_Input is one frame of keyboard input, filled once by the shell (`gather_frame_input`). `paste` is the
+// clipboard when Ctrl+V was pressed ("" otherwise). `scripted` are `--actions` (debug builds): `route` turns each into
+// its binding's key press and routes it after the real presses, so it takes exactly the path of the key.
 Frame_Input :: struct {
 	presses:      []Key_Press,
 	runes:        []rune,

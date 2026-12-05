@@ -41,10 +41,10 @@ GrappleMap.txt (bytes) ──► parser ──► graph (arena) ──► transf
    The original's axes are used as-is, with no swap or flip ([ADR 0004](adr/0004-axes-and-units.md)); how the
    body is drawn is [ADR 0006](adr/0006-body-rendering.md).
 6. **Viewer** (phase 3): `main` (`src/viewer_app.odin`) owns the window and the frame loop; per frame it feeds the
-   key presses (`ui.poll_actions`) to `ui.viewer_apply`, the mouse and arrow keys to `ui.camera_apply`, then the HUD's mouse
+   keyboard (`gather_frame_input`) to `ui.route` (phase 5 focus routing, ADR 0009 d3), whose actions go to `ui.viewer_apply` or, for `ui.SHELL_ACTIONS`, to the shell's `shell_apply`; the mouse and the routed camera keys go to `ui.camera_apply`, then the HUD's mouse
    (`ui.hud_update`, same `viewer_apply`/`viewer_scrub*` path), then `ui.viewer_update(dt)` returns the position to show, `render.camera_follow` smooths the camera and
    `render.modern_draw_scene` (default; V toggles) or `render.draw_scene` (reference, and the fallback if the modern path fails to init) draws it, and `ui.hud_draw` draws the HUD on top. `ui` holds the logic (no drawing); `render` never knows the viewer.
-   Debug builds only: `--actions M,S,Tab` replays `ui.ACTION_NAMES` on frame 1 through `viewer_apply`, and
+   Debug builds only: `--actions M,S,Tab` replays `ui.ACTION_NAMES` on the first frame through `ui.route` (`Frame_Input.scripted`), the keys' path, and
    `--screenshot <file>` saves the last frame (`rl.LoadImageFromScreen`); both produce `docs/screenshots/` and are rejected in release builds.
 
 ## Render paths

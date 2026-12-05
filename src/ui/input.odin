@@ -58,27 +58,6 @@ action_for :: proc(key: rl.KeyboardKey, mods: bit_set[Modifier]) -> (a: Action, 
 	return {}, false
 }
 
-// poll_actions appends the actions whose key was pressed this frame with exactly its modifiers held (not
-// unit-tested: calls raylib).
-// TODO(#280): the wiring PR replaces it with `route` (`focus.odin`).
-poll_actions :: proc(out: ^[dynamic]Action) {
-	mods: bit_set[Modifier]
-	if rl.IsKeyDown(.LEFT_SHIFT) || rl.IsKeyDown(.RIGHT_SHIFT) {
-		mods += {.Shift}
-	}
-	if rl.IsKeyDown(.LEFT_CONTROL) || rl.IsKeyDown(.RIGHT_CONTROL) {
-		mods += {.Ctrl}
-	}
-	if rl.IsKeyDown(.LEFT_ALT) || rl.IsKeyDown(.RIGHT_ALT) {
-		mods += {.Alt}
-	}
-	for b in BINDINGS {
-		if b.mods == mods && rl.IsKeyPressed(b.key) {
-			append(out, b.action)
-		}
-	}
-}
-
 // CAMERA_KEYS maps held keys to `Camera_Key` (arrows, Home/End); `CAMERA_RESET_KEY` is `camera_reset`'s. Both ignore
 // modifiers, except that with Alt held the arrows never orbit (`route`, ADR 0009 d5).
 @(rodata)
@@ -91,17 +70,6 @@ CAMERA_KEYS := [Camera_Key]rl.KeyboardKey {
 	.End   = .END,
 }
 CAMERA_RESET_KEY :: rl.KeyboardKey.R
-
-// poll_camera_keys is the held-key part of `Camera_Input` (raylib; not unit-tested). Drag and wheel are the shell's.
-// TODO(#280): folded into the wiring PR's `gather_frame_input`, like `poll_actions`.
-poll_camera_keys :: proc() -> (keys: bit_set[Camera_Key], reset: bool) {
-	for k in Camera_Key {
-		if rl.IsKeyDown(CAMERA_KEYS[k]) {
-			keys += {k}
-		}
-	}
-	return keys, rl.IsKeyPressed(CAMERA_RESET_KEY)
-}
 
 // ACTION_NAMES are the names `--actions` (debug builds, docs/screenshots) uses for each `Action`: the key that
 // triggers it. A new `Action` without a name does not compile.
