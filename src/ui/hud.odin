@@ -139,13 +139,13 @@ hud_update :: proc(
 		viewer_apply(v, g, .Toggle_Swap) or_return
 	}
 
-	if _, ok := v.playing.?; ok {
+	if p, ok := v.playing.?; ok {
 		value, changed, began, ended := slider_update(&h.scrub, l.scrub, m)
 		if began {
 			viewer_scrub_begin(v)
 		}
 		if changed {
-			viewer_scrub(v, g, value * core.timed_duration(v.path[:], g))
+			viewer_scrub(v, g, value * core.timed_duration(p.path, g))
 		}
 		if ended {
 			viewer_scrub_end(v)
@@ -160,7 +160,7 @@ hud_update :: proc(
 // hud_scrub_value is the scrub bar position in [0, 1] (0 at rest).
 hud_scrub_value :: proc(v: ^Viewer, g: ^core.Graph) -> f64 {
 	if p, ok := &v.playing.?; ok {
-		d := core.timed_duration(v.path[:], g)
+		d := core.timed_duration(p.path, g)
 		if d > 0 {
 			return clamp(core.timed_elapsed(p, g) / d, 0, 1)
 		}
@@ -171,8 +171,9 @@ hud_scrub_value :: proc(v: ^Viewer, g: ^core.Graph) -> f64 {
 // hud_caption_text: at rest the node's first description line, or `p<N>` if anonymous; playing, the step's caption.
 // Allocated in `context.temp_allocator`.
 hud_caption_text :: proc(v: ^Viewer, g: ^core.Graph) -> string {
-	if _, ok := v.playing.?; ok {
-		if s, err := core.caption(g, v.path[0].step.seq, context.temp_allocator); err == nil {
+	if p, ok := v.playing.?; ok {
+		// The current step: during a walk, the one playing now.
+		if s, err := core.caption(g, p.path[p.i].step.seq, context.temp_allocator); err == nil {
 			return s
 		}
 		return ""
