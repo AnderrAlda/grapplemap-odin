@@ -7,8 +7,9 @@ import rl "vendor:raylib"
 
 // The side panel (plan #281, docs/specs/phase-5-ux.md, ADR 0009): a column on the left with tabs. Position (the
 // node's description, tags and its two transition lists) and History (#283: the visited nodes, newest first, with
-// back/forward buttons); Search (#284) adds its `Panel_Tab` value. Layout, content and update are pure (tested without a window); only `panel_draw`
-// uses raylib. Everything is in screen units. Arrows in the rows are ASCII (`<-`, `->`): the font atlas holds no U+2190.
+// back/forward buttons); Search (#284) adds its `Panel_Tab` value. Layout, content and update are pure (tested
+// without a window); only `panel_draw` uses raylib. Everything is in screen units. Arrows in the rows are ASCII (`<-`,
+// `->`): the font atlas holds no U+2190.
 
 PANEL_WIDTH :: 340
 // Below this much room beside the panel the panel overlays the scene instead of shrinking it.
@@ -51,7 +52,8 @@ Panel :: struct {
 	seen_node:     int, // what the lists were last scrolled for
 	seen_selected: int,
 	history_list:  List_State, // row 0 = the newest entry
-	seen_cursor:   int, // the history row the list was last scrolled to
+	seen_cursor:   int, // the history entry and length the list was last scrolled for (a push keeps row 0)
+	seen_len:      int,
 	history_back:  Button_State,
 	history_next:  Button_State,
 }
@@ -379,11 +381,6 @@ panel_update :: proc(
 	case .History:
 		hl := history_layout(l.body)
 		n := len(v.history.entries)
-		p.history_list.selected = n - 1 - v.history.cursor
-		if p.history_list.selected != p.seen_cursor {
-			list_scroll_to(&p.history_list, p.history_list.selected, n, PANEL_ROW_HEIGHT, hl.list)
-			p.seen_cursor = p.history_list.selected
-		}
 		if button_update(&p.history_back, hl.back, m) {
 			viewer_apply(v, g, .History_Back) or_return
 		}
@@ -393,6 +390,12 @@ panel_update :: proc(
 		clicked, _ := list_update(&p.history_list, n, PANEL_ROW_HEIGHT, hl.list, m, wheel, now)
 		if clicked >= 0 {
 			viewer_history_jump(v, g, n - 1 - clicked) or_return
+		}
+		// After this frame's jumps, so the highlight is never a frame late.
+		p.history_list.selected = n - 1 - v.history.cursor
+		if v.history.cursor != p.seen_cursor || n != p.seen_len {
+			list_scroll_to(&p.history_list, p.history_list.selected, n, PANEL_ROW_HEIGHT, hl.list)
+			p.seen_cursor, p.seen_len = v.history.cursor, n
 		}
 	}
 	return nil

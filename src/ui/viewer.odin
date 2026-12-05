@@ -68,7 +68,8 @@ MODERN_ONLY_ACTIONS :: bit_set[Action]{.Toggle_Style, .Cycle_Theme, .Cycle_Ghost
 
 // History is the nodes visited, browser-like (spec phase 5, "History"; ADR 0009 d9). At rest `entries[cursor]` is
 // the current node (unless Esc went back from it: Esc does not touch the history); during a walk or a step it is the
-// node the playback started from (arrivals push only when they happen).
+// node the playback started from, again unless Esc went back from it before (arrivals push only when they happen).
+// So right after Esc, back jumps to `entries[cursor - 1]`, often the node Esc already returned to.
 History :: struct {
 	entries: [dynamic]core.Reoriented_Node,
 	cursor:  int,

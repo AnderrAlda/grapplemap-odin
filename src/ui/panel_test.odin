@@ -364,3 +364,27 @@ test_history_layout_small_body :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A push while the cursor is already on row 0 scrolls the list back to it.
+@(test)
+test_panel_history_push_scrolls_to_cursor :: proc(t: ^testing.T) {
+	f: Fixture
+	defer viewer_destroy(&f.v)
+	fixture_init(t, &f)
+	f.p.tab = .History
+	f.l = panel_layout(1280, 160, true) // room for ~2 rows: the list scrolls
+	for k in 0 ..< 6 {
+		s := core.Step{0, false} if k % 2 == 0 else core.Step{1, false}
+		testing.expect_value(t, viewer_goto(&f.v, &f.g, s), nil)
+		testing.expect_value(t, viewer_apply(&f.v, &f.g, .Arrive), nil)
+	}
+	hl := history_layout(f.l.body)
+	fixture_update(t, &f, {}) // the first frame scrolls to the cursor
+	fixture_update(t, &f, {pos = center(hl.list)}, -10)
+	testing.expect(t, f.p.history_list.scroll > 0, "wheeled down")
+	testing.expect_value(t, viewer_apply(&f.v, &f.g, .Play_Selected), nil)
+	testing.expect_value(t, viewer_apply(&f.v, &f.g, .Arrive), nil)
+	fixture_update(t, &f, {})
+	testing.expect_value(t, f.p.history_list.selected, 0)
+	testing.expect_value(t, f.p.history_list.scroll, 0)
+}

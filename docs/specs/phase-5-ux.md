@@ -308,7 +308,8 @@ Order: {1, 2, 3} → 4 → 5 → 6 → 7 → {8, 9} → 10.
   preview (the mouse leaves the row, the field loses focus, Esc) shows the live state again.
 - **History**: at either end, back or forward does nothing. Past `HISTORY_MAX` the oldest entry is dropped. A jump from
   history to the current entry does nothing at rest; during a walk or a step it cancels it and returns to that entry,
-  the node the playback started from (ADR 0009 decision 9; plan #283 decision 7).
+  usually the node the playback started from (ADR 0009 decision 9; plan #283 decision 7). Esc does not move the
+  cursor, so after Esc the current entry is still the node Esc went back from.
 - **Mini-map with a large neighbourhood**: there is no cut-off like the original's "≤ 30 nodes". Node labels are shown
   only on hover; the plan measures the largest DB neighbourhood and sets the layout's iteration budget so the relayout
   stays under `MINIMAP_LAYOUT_BUDGET_MS`.
