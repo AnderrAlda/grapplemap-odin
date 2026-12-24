@@ -203,7 +203,8 @@ shell_apply :: proc(
 }
 
 // run_viewer opens the window and runs the viewer on `g` starting at `start`. Per frame: keys → `ui.route` →
-// `viewer_apply` or `shell_apply`, camera input → `camera_apply`, `viewer_update` → `camera_follow` → `draw_scene`.
+// `viewer_apply` or `shell_apply`, mouse → panel, HUD and mini-map, camera input → `camera_apply`, `viewer_update` →
+// `camera_follow` → `draw_scene`, then the HUD, the mini-map, the panel and the help on top.
 // Returns the exit code.
 @(private)
 run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) -> int {
@@ -259,6 +260,8 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 	ui.hud_init(&hud)
 	panel: ui.Panel
 	ui.panel_init(&panel)
+	minimap := ui.minimap_init()
+	defer ui.minimap_destroy(&minimap)
 
 	shown := ui.viewer_update(&v, g, 0)
 	cam := render.viewer_camera(shown)
@@ -299,10 +302,13 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			released = rl.IsMouseButtonReleased(.LEFT),
 		}
 		wheel := rl.GetMouseWheelMove()
-		if focus.help_open && !hud.captures && !(panel.open && panel.captures) {
-			// The open help captures the mouse: the camera, the panel and the HUD see none of it. A press that began
-			// on the HUD or the panel before F1 keeps its owner until the release (masking it mid-drag would send the
-			// scrub slider to 0).
+		if focus.help_open &&
+		   !hud.captures &&
+		   !(panel.open && panel.captures) &&
+		   !minimap.captures {
+			// The open help captures the mouse: the camera, the panel, the HUD and the mini-map see none of it. A press
+			// that began on one of them before F1 keeps its owner until the release (masking it mid-drag would send
+			// the scrub slider to 0, and the mini-map would never see the release).
 			mouse = {
 				pos = {-1, -1},
 			}
@@ -372,13 +378,32 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			fmt.eprintln(format_load_error(err, context.temp_allocator))
 		}
 
+		// The mini-map (#285): re-laid out only when the current node changes (a walk keeps the old map until it
+		// arrives). A press on the panel (overlaying that corner) or a drag that began on the HUD never reaches it.
+		if err := ui.minimap_relayout(&minimap, g, v.node.node); err != nil {
+			fmt.eprintln(format_load_error(err, context.temp_allocator))
+		}
+		minimap_box, _ := ui.minimap_layout(pl.scene)
+		minimap_mouse := hud_mouse
+		if hud.captures {
+			minimap_mouse = {
+				pos = {-1, -1},
+			}
+		}
+		if target, ok := ui.minimap_update(&minimap, minimap_box, minimap_mouse).?; ok {
+			if err := ui.viewer_goto(&v, g, target); err != nil {
+				fmt.eprintln(format_load_error(err, context.temp_allocator))
+			}
+		}
+
 		// Only the mouse is captured by the help; the other keys act as if it were not there (ADR 0009 d3.1).
 		input := ui.Camera_Input {
 			keys  = routed.camera_keys,
 			reset = routed.camera_reset,
 		}
 		if !ui.hud_captures_mouse(&hud, layout, mouse.pos) &&
-		   !ui.panel_captures_mouse(pl, &panel, mouse.pos) {
+		   !ui.panel_captures_mouse(pl, &panel, mouse.pos) &&
+		   !ui.minimap_captures_mouse(&minimap, minimap_box, mouse.pos) {
 			if mouse.down && !focus.help_open {
 				d := rl.GetMouseDelta()
 				input.drag = {f64(d.x), f64(d.y)}
@@ -446,6 +471,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		}
 		rlgl.Viewport(0, 0, w, h)
 		ui.hud_draw(font, &v, g, layout, hud_mouse)
+		ui.minimap_draw(font, &minimap, &v, g, minimap_box)
 		ui.panel_draw(font, &panel, &v, g, pl, content, mouse, &search_ctx)
 		if focus.help_open {
 			ui.help_draw(font, ui.help_sections(v.modern_available), screen_w, screen_h)
