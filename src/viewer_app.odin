@@ -379,12 +379,13 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		}
 
 		// The mini-map (#285): re-laid out only when the current node changes (a walk keeps the old map until it
-		// arrives). A press on the panel (overlaying that corner) or a drag that began on the HUD never reaches it.
+		// arrives). The mouse over the panel or a drag that began on the HUD never reaches it, but a press that began
+		// on the map keeps it until the release (released over the panel, it would stay captured).
 		if err := ui.minimap_relayout(&minimap, g, v.node.node); err != nil {
 			fmt.eprintln(format_load_error(err, context.temp_allocator))
 		}
 		minimap_box, _ := ui.minimap_layout(pl.scene)
-		minimap_mouse := hud_mouse
+		minimap_mouse := mouse if minimap.captures else hud_mouse
 		if hud.captures {
 			minimap_mouse = {
 				pos = {-1, -1},
