@@ -254,7 +254,7 @@ cmd_smoke() {
 	local run=() args
 	[ -n "${DISPLAY:-}" ] || run=(xvfb-run -a)
 	for args in "--show t337 --frames 120" "--show p96 --frames 30" "--style reference --show p96 --frames 120" "--frames 20" \
-		"--show p96 --actions P,P,CtrlF --frames 30"; do
+		"--show p96 --actions P,P,CtrlF --frames 30" "--show p96 --actions 1,5,F1 --frames 30"; do
 		echo "smoke: grapplemap-smoke $args"
 		# shellcheck disable=SC2086
 		${run[@]+"${run[@]}"} "$OUT/grapplemap-smoke" $args

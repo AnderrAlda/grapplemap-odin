@@ -273,6 +273,18 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 	scripted, _ := ui.actions_from_names(state.actions)
 	defer delete(scripted)
 
+	timing: ^Ui_Timing // `--ui-timing` (debug builds): CPU time of the UI code per frame
+	when ODIN_DEBUG {
+		if state.ui_timing {
+			timing = new(Ui_Timing)
+			timing.enabled = true
+		}
+	}
+	defer if timing != nil {
+		fmt.eprintln(ui_timing_report(timing))
+		free(timing)
+	}
+
 	frame := 0
 	for !rl.WindowShouldClose() {
 		dt := f64(rl.GetFrameTime())
@@ -333,6 +345,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			width = ui.measure_text,
 			data = &font,
 		}
+		tick := ui_timing_start(timing)
 		if panel.open {
 			content = ui.position_content(&v, g, pl.body.w, ui.measure_text, &font)
 			if err := ui.panel_update(
@@ -349,6 +362,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 				fmt.eprintln(format_load_error(err, context.temp_allocator))
 			}
 		}
+		ui_timing_stop(timing, tick)
 		focus.field_focused = ui.panel_field_focus(
 			&panel,
 			pl,
@@ -381,6 +395,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		// The mini-map (#285): re-laid out only when the current node changes (a walk keeps the old map until it
 		// arrives). The mouse over the panel or a drag that began on the HUD never reaches it, but a press that began
 		// on the map keeps it until the release (released over the panel, it would stay captured).
+		tick = ui_timing_start(timing)
 		if err := ui.minimap_relayout(&minimap, g, v.node.node); err != nil {
 			fmt.eprintln(format_load_error(err, context.temp_allocator))
 		}
@@ -396,6 +411,8 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 				fmt.eprintln(format_load_error(err, context.temp_allocator))
 			}
 		}
+
+		ui_timing_stop(timing, tick)
 
 		// Only the mouse is captured by the help; the other keys act as if it were not there (ADR 0009 d3.1).
 		input := ui.Camera_Input {
@@ -472,12 +489,15 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		}
 		rlgl.Viewport(0, 0, w, h)
 		ui.hud_draw(font, &v, g, layout, hud_mouse)
+		tick = ui_timing_start(timing)
 		ui.minimap_draw(font, &minimap, &v, g, minimap_box)
 		ui.panel_draw(font, &panel, &v, g, pl, content, mouse, &search_ctx)
+		ui_timing_stop(timing, tick)
 		if focus.help_open {
 			ui.help_draw(font, ui.help_sections(v.modern_available), screen_w, screen_h)
 		}
 		rl.EndDrawing()
+		ui_timing_end_frame(timing)
 		free_all(context.temp_allocator)
 		frame += 1
 		if state.max_frames > 0 && frame >= state.max_frames {

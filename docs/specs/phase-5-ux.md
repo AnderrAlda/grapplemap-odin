@@ -10,7 +10,7 @@ Phase 5 turns the viewer from "step through the current node's transitions" into
    - **Position**: lists of "you come from" and "you can go to". It replaces the floating transition list.
    - **History**: the nodes visited, browser-like.
 2. **Search** by text and by tags (include/exclude), with refinements that show counts. It follows the original's
-   `search.js` rules, with two small fixes. The logic lives in `core` and is built with TDD.
+   `search.js` rules, with two named divergences. The logic lives in `core` and is built with TDD.
 3. **Walking navigation**: choosing a node or transition that is not adjacent plays the shortest path to it, up to
    4 steps. Past that, the viewer jumps there. This is the original's hover-to-walk, extended to any target.
 4. **Graph mini-map**: the neighbourhood two steps out, taps excluded (the original's `nodes_around(…, 2, true)`), in a
@@ -48,8 +48,9 @@ The interfaces are illustrative, not a final API: each issue's plan fixes the na
   with `core:unicode`. It differs only in the multi-rune special cases (e.g. `İ`), which a test names.
 - **Two divergences from the original**, each with its own test and a line in `src/core/CLAUDE.md`:
   - empty substrings are ignored, so a trailing space no longer matches everything;
-  - `search` skips anonymous nodes. The original lists them (`desc_lines = "?"`) for an empty or exclude-only query
-    (`src/search.js:267`). Ours never returns them as position results. They are still reachable from the Position
+  - `search` skips anonymous nodes. The original lists them (`desc_lines = "?"`, `src/gm.js:570-594`) only until the text
+    box is first edited: `substrs` starts as `[]` (`src/search.js:267`), and from then on an empty box gives `[""]`
+    (`on_substrs`, `src/search.js:757-762`), which no empty description matches (`src/search.js:296-298`). Ours never returns them as position results. They are still reachable from the Position
     tab, the mini-map and walks.
 
 **`src/core/neighbourhood.odin`** (new):
@@ -201,7 +202,7 @@ The interfaces are illustrative, not a final API: each issue's plan fixes the na
 
 **`src/ui/hud.odin`**:
 - The bottom bar stays as it is.
-- The hint line shrinks to the essentials plus `? help`.
+- The hint line shrinks to the essentials plus `F1/? help`.
 - The **help overlay** is a centred panel that lists every binding by group (navigation, playback, view, camera,
   mouse). It is generated from `BINDINGS`, `CAMERA_KEYS` and the mouse table, so a new binding shows up with no extra
   text. `MODERN_ONLY_ACTIONS` are left out without the modern path, as `hud_hints` already does.
