@@ -4,7 +4,7 @@ A modern viewer (and, later, editor) for graphs of grappling positions, reimplem
 [Odin](https://odin-lang.org) with raylib. Based on the data and ideas of
 [GrappleMap](https://github.com/Eelis/GrappleMap) by Eelis (public domain).
 
-> Status: Phase 4 (modern look). Browse the position graph, play transitions and save images, with a modern SDF-raymarched renderer (default) or the reference one. See [docs/](docs/) and the GitHub issues.
+> Status: Phase 5 (UX: side panel, search, history, mini-map, camera presets and help). Browse the position graph, play transitions and save images, with a modern SDF-raymarched renderer (default) or the reference one. See [docs/](docs/) and the GitHub issues.
 
 ## Requirements
 
@@ -38,10 +38,10 @@ The original GrappleMap lives in `reference/GrappleMap` as a pinned, read-only s
 
 `./build.sh run` opens the viewer on `reference/GrappleMap/GrappleMap.txt` (or `--load <file>`; `--show p96` or `--show t337` starts
 there). Keys: `Tab`/`Shift+Tab` choose a transition · `Enter` play · `N` arrive at the end · `Esc` back · `Space` pause ·
-`[`/`]` speed · `L` loop · `M` mirror · `S` swap players · `V` modern/reference renderer · `T` theme (Night → Day → Classic) · `G` ghost (none → player 0 → player 1); camera: drag, wheel, arrows, `Home`/`End`, `R` reset. The HUD bar and the
+`[`/`]` speed · `L` loop · `M` mirror · `S` swap players · `V` modern/reference renderer · `T` theme (Night → Day → Classic) · `G` ghost (none → player 0 → player 1); `P` side panel (Search · Position · History) · `Ctrl+F` or `/` search · `Alt+←`/`Alt+→` history back/forward · camera: `1`–`4` face N/E/S/W, `5` top-down, drag, wheel, arrows, `Home`/`End`, `R` reset; the mini-map (bottom right) jumps on click. `F1` or `?` opens the full list of keys. The HUD bar and the
 transition list do the same with the mouse. `grapplemap --image p96 out.png [--style modern|reference]` writes a position's image without opening a window (`--style` also picks the viewer's renderer; `modern` is the viewer's default). `V`, `T` and `G` need the modern renderer; if it fails to start the viewer falls back to the reference one with a warning.
 
-Screenshots (reference vs modern, the three themes, the ghost): [docs/screenshots/phase-4/](docs/screenshots/phase-4/).
+Screenshots (reference vs modern, the three themes, the ghost): [docs/screenshots/phase-4/](docs/screenshots/phase-4/). Phase 5 (panel, search, history, mini-map): [docs/screenshots/phase-5/](docs/screenshots/phase-5/).
 
 Windows: `build.bat` offers a subset (setup, check, fmt, debug, release, run, test, ci); the rest needs `build.sh` (WSL/Git Bash).
 
