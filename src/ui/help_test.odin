@@ -77,6 +77,8 @@ test_help_camera_keys_alias_and_mouse :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(s, "Ctrl+F or /\t")) // the typed alias of Focus_Search (#284)
 	testing.expect(t, strings.contains(s, "Click a search result\t"))
 	testing.expect(t, strings.contains(s, "Drag\t"))
+	testing.expect(t, strings.contains(s, "Hover a mini-map node\tits name")) // #285
+	testing.expect(t, strings.contains(s, "Click a mini-map node\tgo there"))
 	for k in Camera_Key {
 		testing.expect(t, key_label(CAMERA_KEYS[k]) != "?")
 	}

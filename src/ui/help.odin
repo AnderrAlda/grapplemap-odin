@@ -84,7 +84,7 @@ CAMERA_KEY_HELP := [Camera_Key]string {
 HELP_RESET_TEXT :: "reset the view"
 
 // HELP_MOUSE_ROWS are the mouse gestures that work today (the field's ↑/↓ and Enter ride along with the search rows:
-// they are not bindings); the mini-map's come with its issue.
+// they are not bindings).
 @(rodata)
 HELP_MOUSE_ROWS := []Help_Row {
 	{"Drag", "orbit the camera"},
@@ -98,6 +98,8 @@ HELP_MOUSE_ROWS := []Help_Row {
 	{"Click a search result", "go there (Enter in the field too)"},
 	{"Refine + or -", "add an include or exclude tag chip"},
 	{"A chip's x", "remove it"},
+	{"Hover a mini-map node", "its name"},
+	{"Click a mini-map node", "go there"},
 }
 
 // binding_keys is a binding's key with its modifiers ("Shift+Tab"); the help toggle shows its typed alias too.
