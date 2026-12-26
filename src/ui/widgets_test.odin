@@ -1,5 +1,7 @@
 package ui
 
+import "core:math"
+import "core:strings"
 import "core:testing"
 
 R :: Rect{10, 10, 100, 20}
@@ -212,4 +214,107 @@ test_tabs :: proc(t: ^testing.T) {
 	testing.expect_value(t, tabs_update(tabs, {pos = {109, 5}, pressed = true}), 2)
 	testing.expect_value(t, tabs_update(tabs, {pos = {60, 5}}), -1)
 	testing.expect_value(t, tabs_update(tabs, {pos = {60, 30}, pressed = true}), -1)
+}
+
+// The linear version `ellipsize` replaced (every prefix, longest first); the oracle for the binary search.
+@(private = "file")
+ellipsize_linear :: proc(
+	text: string,
+	max_w: f32,
+	width: proc(s: string, data: rawptr) -> f32,
+) -> string {
+	if width(text, nil) <= max_w {
+		return text
+	}
+	if width("…", nil) > max_w {
+		return ""
+	}
+	ends := make([dynamic]int, 0, len(text), context.temp_allocator)
+	for _, i in text {
+		append(&ends, i)
+	}
+	for k := len(ends) - 1; k >= 0; k -= 1 {
+		cand := strings.concatenate({text[:ends[k]], "…"}, context.temp_allocator)
+		if width(cand, nil) <= max_w {
+			return cand
+		}
+	}
+	return "…"
+}
+
+// Different advance per rune (monotone: every advance is >= 0), like a proportional font.
+@(private = "file")
+varied_width :: proc(s: string, _: rawptr) -> f32 {
+	w: f32
+	for r in s {
+		switch r {
+		case 'i', 'l', ' ':
+			w += 0.5
+		case 'W', 'M':
+			w += 2
+		case '¼', '¾', '‘', '’':
+			w += 1.5
+		case '…':
+			w += 1.25
+		case:
+			w += 1
+		}
+	}
+	return w
+}
+
+@(test)
+test_ellipsize_matches_linear :: proc(t: ^testing.T) {
+	texts := []string {
+		"",
+		"a",
+		"abcdef",
+		"illiWMilli wide and narrow",
+		"¼¾‘’x¼¾‘’xyz",
+		"The quick brown fox jumps over the lazy dog, again and again",
+		"…",
+	}
+	for text in texts {
+		total := varied_width(text, nil)
+		for w := f32(0); w <= total + 2; w += 0.25 {
+			defer free_all(context.temp_allocator)
+			want := ellipsize_linear(text, w, varied_width)
+			got := ellipsize(text, w, varied_width, nil)
+			testing.expectf(t, got == want, "text %q w %v: got %q want %q", text, w, got, want)
+			got = ellipsize(text, w, rune_width, nil)
+			want = ellipsize_linear(text, w, rune_width)
+			testing.expectf(
+				t,
+				got == want,
+				"text %q w %v (unit): got %q want %q",
+				text,
+				w,
+				got,
+				want,
+			)
+		}
+	}
+}
+
+@(private = "file")
+Counter :: struct {
+	calls: int,
+}
+
+@(private = "file")
+counting_width :: proc(s: string, data: rawptr) -> f32 {
+	(^Counter)(data).calls += 1
+	return rune_width(s, nil)
+}
+
+@(test)
+test_ellipsize_measure_count :: proc(t: ^testing.T) {
+	text, _ := strings.repeat("a", 200, context.temp_allocator)
+	c: Counter
+	got := ellipsize(text, 100, counting_width, &c)
+	testing.expect_value(t, len(got), len("…") + 99)
+	// whole text, the ellipsis, then a binary search over 200 prefixes
+	limit := 2 + int(math.ceil(math.log2(f64(201))))
+	testing.expectf(t, c.calls <= limit, "%d measures, limit %d", c.calls, limit)
+	free_all(context.temp_allocator)
 }
