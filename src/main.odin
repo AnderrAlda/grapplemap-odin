@@ -34,6 +34,7 @@ App_State :: struct {
 	style:      Maybe(render.Render_Style), // `--style modern|reference`; nil = the mode's default (image_style)
 	screenshot: string, // `--screenshot <file>` (debug builds): the viewer saves its last frame there; "" = no
 	actions:    string, // `--actions A,B,…` (debug builds): ui.ACTION_NAMES applied on frame 1; "" = none
+	ui_timing:  bool, // `--ui-timing` (debug builds): the viewer prints its per-frame UI CPU time on exit (ui_timing.odin)
 }
 
 // frames_label returns the text shown on the placeholder screen.
@@ -209,8 +210,8 @@ report_leaks :: proc(track: ^mem.Tracking_Allocator) -> bool {
 	return has_memory_problems(track)
 }
 
-// parse_args reads `--headless`, `--frames N`, `--load <file>`, `--show <entity>`, `--style modern|reference`, the debug-only `--screenshot <file>`/`--actions <names>` and the image options (parse_image_arg) from the
-// command line. `ok` is false for `--load`/`--show` without a value, `--style` without a value or with another one, `--show` with `--image`, `--screenshot`/`--actions` in a release build or with a bad value, a malformed image option, an image option without
+// parse_args reads `--headless`, `--frames N`, `--load <file>`, `--show <entity>`, `--style modern|reference`, the debug-only `--screenshot <file>`/`--actions <names>`/`--ui-timing` and the image options (parse_image_arg) from the
+// command line. `ok` is false for `--load`/`--show` without a value, `--style` without a value or with another one, `--show` with `--image`, `--screenshot`/`--actions`/`--ui-timing` in a release build, `--ui-timing` with `--headless` or `--image` or with a bad value, a malformed image option, an image option without
 // `--image`, and `--image` with `--headless`; `--frames` is lenient.
 @(private)
 parse_args :: proc(args: []string) -> (state: App_State, ok: bool) {
@@ -273,6 +274,11 @@ parse_args :: proc(args: []string) -> (state: App_State, ok: bool) {
 				}
 				state.actions = args[i]
 			}
+		case "--ui-timing":
+			if !ODIN_DEBUG {
+				return state, false
+			}
+			state.ui_timing = true
 		case "--frames":
 			if i + 1 < len(args) {
 				i += 1
@@ -281,10 +287,13 @@ parse_args :: proc(args: []string) -> (state: App_State, ok: bool) {
 		}
 	}
 	if image_options {
-		if img.entity == "" || state.headless {
+		if img.entity == "" || state.headless || state.ui_timing {
 			return state, false
 		}
 		state.image = img
+	}
+	if state.ui_timing && state.headless {
+		return state, false
 	}
 	if state.image != nil && state.show != "" {
 		return state, false
