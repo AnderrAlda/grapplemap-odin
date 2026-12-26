@@ -211,7 +211,7 @@ report_leaks :: proc(track: ^mem.Tracking_Allocator) -> bool {
 }
 
 // parse_args reads `--headless`, `--frames N`, `--load <file>`, `--show <entity>`, `--style modern|reference`, the debug-only `--screenshot <file>`/`--actions <names>`/`--ui-timing` and the image options (parse_image_arg) from the
-// command line. `ok` is false for `--load`/`--show` without a value, `--style` without a value or with another one, `--show` with `--image`, `--screenshot`/`--actions`/`--ui-timing` in a release build, `--ui-timing` with `--headless` or `--image` or with a bad value, a malformed image option, an image option without
+// command line. `ok` is false for `--load`/`--show` without a value, `--style` without a value or with another one, `--show` with `--image`, `--screenshot`/`--actions`/`--ui-timing` in a release build, `--ui-timing` with `--headless` or `--image`, `--actions` with a bad value, a malformed image option, an image option without
 // `--image`, and `--image` with `--headless`; `--frames` is lenient.
 @(private)
 parse_args :: proc(args: []string) -> (state: App_State, ok: bool) {

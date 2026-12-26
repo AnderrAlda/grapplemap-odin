@@ -48,9 +48,9 @@ The interfaces are illustrative, not a final API: each issue's plan fixes the na
   with `core:unicode`. It differs only in the multi-rune special cases (e.g. `İ`), which a test names.
 - **Two divergences from the original**, each with its own test and a line in `src/core/CLAUDE.md`:
   - empty substrings are ignored, so a trailing space no longer matches everything;
-  - `search` skips anonymous nodes. The original lists them (`desc_lines = "?"`, `src/gm.js:570-594`) only while
-    `substrs = []`, i.e. for an empty or exclude-only query (`src/search.js:296-298`: with any substring an empty
-    description cannot match). Ours never returns them as position results. They are still reachable from the Position
+  - `search` skips anonymous nodes. The original lists them (`desc_lines = "?"`, `src/gm.js:570-594`) only until the text
+    box is first edited: `substrs` starts as `[]` (`src/search.js:267`), and from then on an empty box gives `[""]`
+    (`on_substrs`, `src/search.js:757-762`), which no empty description matches (`src/search.js:296-298`). Ours never returns them as position results. They are still reachable from the Position
     tab, the mini-map and walks.
 
 **`src/core/neighbourhood.odin`** (new):

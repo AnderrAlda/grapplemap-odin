@@ -10,7 +10,6 @@ import "core:time"
 UI_TIMING_MAX_SAMPLES :: 1 << 16
 UI_TIMING_P50 :: 0.50
 UI_TIMING_P95 :: 0.95
-MS_PER_SECOND :: 1000.0
 
 Ui_Timing :: struct {
 	enabled: bool,
