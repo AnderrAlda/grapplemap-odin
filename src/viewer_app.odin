@@ -362,7 +362,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 				fmt.eprintln(format_load_error(err, context.temp_allocator))
 			}
 		}
-		ui_timing_stop(timing, tick)
+		ui_timing_stop(timing, tick, .Logic)
 		focus.field_focused = ui.panel_field_focus(
 			&panel,
 			pl,
@@ -412,7 +412,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 			}
 		}
 
-		ui_timing_stop(timing, tick)
+		ui_timing_stop(timing, tick, .Logic)
 
 		// Only the mouse is captured by the help; the other keys act as if it were not there (ADR 0009 d3.1).
 		input := ui.Camera_Input {
@@ -491,8 +491,10 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		ui.hud_draw(font, &v, g, layout, hud_mouse)
 		tick = ui_timing_start(timing)
 		ui.minimap_draw(font, &minimap, &v, g, minimap_box)
+		ui_timing_stop(timing, tick, .Minimap_Draw)
+		tick = ui_timing_start(timing)
 		ui.panel_draw(font, &panel, &v, g, pl, content, mouse, &search_ctx)
-		ui_timing_stop(timing, tick)
+		ui_timing_stop(timing, tick, .Panel_Draw)
 		if focus.help_open {
 			ui.help_draw(font, ui.help_sections(v.modern_available), screen_w, screen_h)
 		}

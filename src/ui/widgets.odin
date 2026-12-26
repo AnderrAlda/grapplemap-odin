@@ -111,19 +111,28 @@ ellipsize :: proc(
 	if width(ell, data) > max_w {
 		return ""
 	}
-	// Rune-boundary byte offsets, longest prefix first.
+	// Rune-boundary byte offsets.
 	ends := make([dynamic]int, 0, len(text), context.temp_allocator)
 	for _, i in text {
 		append(&ends, i)
 	}
-	for k := len(ends) - 1; k >= 0; k -= 1 {
-		cand := strings.concatenate({text[:ends[k]], ell}, allocator)
+	// The width of `prefix + …` never decreases with the prefix length (advances are >= 0), so a binary search
+	// finds the longest prefix that fits in O(log n) measures. `lo` is the largest rune count known to fit (0 always
+	// does: `…` alone fits, checked above); `hi` the smallest known not to (the whole text does not fit).
+	lo, hi := 0, len(ends)
+	for hi - lo > 1 {
+		mid := lo + (hi - lo) / 2
+		cand := strings.concatenate({text[:ends[mid]], ell}, context.temp_allocator)
 		if width(cand, data) <= max_w {
-			return cand
+			lo = mid
+		} else {
+			hi = mid
 		}
-		delete(cand, allocator)
 	}
-	return ell
+	if lo == 0 {
+		return strings.clone(ell, allocator)
+	}
+	return strings.concatenate({text[:ends[lo]], ell}, allocator)
 }
 
 // wrap_text breaks `text` at spaces into lines no wider than `max_w` (`width` measures a string). A single word wider

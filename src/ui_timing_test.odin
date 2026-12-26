@@ -24,7 +24,7 @@ test_ui_timing_buffer_full :: proc(t: ^testing.T) {
 	defer free(tm)
 	tm.enabled = true
 	for _ in 0 ..< UI_TIMING_MAX_SAMPLES + 10 {
-		tm.frame = 1
+		tm.frame[.Logic] = 1
 		ui_timing_end_frame(tm)
 	}
 	testing.expect_value(t, tm.count, UI_TIMING_MAX_SAMPLES)
@@ -32,6 +32,27 @@ test_ui_timing_buffer_full :: proc(t: ^testing.T) {
 	tm.count = 0
 	ui_timing_end_frame(tm)
 	testing.expect_value(t, tm.count, 0)
+}
+
+@(test)
+test_ui_timing_report_sections :: proc(t: ^testing.T) {
+	tm := new(Ui_Timing)
+	defer free(tm)
+	tm.enabled = true
+	for i in 1 ..= 100 {
+		tm.frame[.Logic] = f64(i)
+		tm.frame[.Minimap_Draw] = 1
+		tm.frame[.Panel_Draw] = 2
+		ui_timing_end_frame(tm)
+	}
+	testing.expect_value(t, tm.total[0], 4.0)
+	want :=
+		"ui cpu: frames=100 p50=53.000 p95=98.000 max=103.000 ms\n" +
+		"ui cpu: Logic p50=50.000 p95=95.000 max=100.000 ms\n" +
+		"ui cpu: Minimap_Draw p50=1.000 p95=1.000 max=1.000 ms\n" +
+		"ui cpu: Panel_Draw p50=2.000 p95=2.000 max=2.000 ms"
+	testing.expect_value(t, ui_timing_report(tm), want)
+	free_all(context.temp_allocator)
 }
 
 @(test)

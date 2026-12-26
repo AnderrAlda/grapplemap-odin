@@ -46,7 +46,7 @@ GrappleMap.txt (bytes) ──► parser ──► graph (arena) ──► transf
    `render.modern_draw_scene` (default; V toggles) or `render.draw_scene` (reference, and the fallback if the modern path fails to init) draws it, and `ui.hud_draw`, `ui.panel_draw` and, while `Focus.help_open`, `ui.help_draw` draw the HUD, the panel and the help overlay on top. `ui` holds the logic (no drawing); `render` never knows the viewer.
    Debug builds only: `--actions M,S,Tab` replays `ui.ACTION_NAMES` on the first frame through `ui.route` (`Frame_Input.scripted`), the keys' path, and
    `--screenshot <file>` saves the last frame (`rl.LoadImageFromScreen`); both produce `docs/screenshots/` and are rejected in release builds.
-   `--ui-timing` (debug only, `src/ui_timing.odin`) sums per frame the CPU time of `ui.panel_update`, `ui.minimap_relayout`/`minimap_update` and `ui.minimap_draw`/`ui.panel_draw` into a fixed buffer and prints `ui cpu: frames=N p50 p95 max` on exit (target p95 < 1 ms, **not met**: see [UI timing](#ui-timing)); drawing counts only raylib's command emission, the batch is sent in `EndDrawing`.
+   `--ui-timing` (debug only, `src/ui_timing.odin`) sums per frame the CPU time of `ui.panel_update`, `ui.minimap_relayout`/`minimap_update` and `ui.minimap_draw`/`ui.panel_draw` into a fixed buffer and prints `ui cpu: frames=N p50 p95 max` (the frame total) plus one `ui cpu: <section> …` line per section (`Logic`, `Minimap_Draw`, `Panel_Draw`) on exit (target p95 < 1 ms, **not met**: see [UI timing](#ui-timing)); drawing counts only raylib's command emission, the batch is sent in `EndDrawing`.
 7. **Phase 5 UI** (ADR 0009). Per frame: keys → `ui.route` (one owner per key: help, the search field, `BINDINGS`, camera) → panel (Search / Position / History) and mini-map → scene → HUD, mini-map, panel, help on top. Two long-lived structures are built once in `run_viewer`: `core.Search_Index` (`core.search_index_build`, from the graph; lives as long as the viewer, queried by `core.search`/`core.refinements` from `ui.search_refresh` only when the query changes) and the `ui.Minimap` (`minimap_relayout` recomputes the force layout of the 2-step neighbourhood only when the current node changes; a walk keeps the old map until it arrives). Everything else (panel rows, search rows) is rebuilt per frame in the temp allocator. Files: `src/core/search.odin`, `neighbourhood.odin`, `lookup.odin`; `src/ui/focus.odin`, `panel.odin`, `search_tab.odin`, `text_field.odin`, `minimap.odin`, `help.odin`, `camera_control.odin` (see their `CLAUDE.md`).
 
 ## Render paths
@@ -95,6 +95,17 @@ ADR 0008: the numbers keep changing, the ADR records decisions.
 | Linux, Xvfb/llvmpipe (not representative: software GL), `-debug -o:speed`, 150 frames | modern | ~7.7–8.4 ms | ~9.6–18 ms | ~19–43 ms |
 
 The two renderers give almost the same time, so the cost is not the 3D scene but the drawing of the panel and the mini-map (on the Linux run a temporary per-section counter gave ≈ 0.07 ms/frame for the panel logic, ≈ 0.008 ms for the mini-map update and ≈ 8 ms for the draw calls).
+
+Per section (#317; Linux, Xvfb/llvmpipe, `-debug -o:speed`, `--frames 150`, p50 / p95, ms):
+
+| Section | Before (linear `ellipsize`) | After (binary-search `ellipsize`) |
+|---|---|---|
+| Total | 7.960 / 9.988 | 7.384 / 9.825 |
+| Logic (panel update, mini-map relayout/update) | 0.045 / 0.062 | 0.044 / 0.063 |
+| `minimap_draw` | 0.210 / 0.271 | 0.211 / 0.272 |
+| `panel_draw` | 7.702 / 9.672 | 7.131 / 9.507 |
+
+`ellipsize` was quadratic and is now O(log n) measures, but it was not the main cost: temporary experiments on the same run (not committed) gave `panel_draw` p50 7.6 ms with `DrawTextEx` removed, 6.8 ms with every `draw_text_fit` removed, and 4.4 ms with the result rows' body removed too, so most of the rest is outside text (frame, tabs, scissor and list backdrops, rounded tag chips). On llvmpipe a batch flush (`BeginScissorMode`, texture switches) rasterises on the CPU inside the draw call, so this number cannot be read as the M3's. Open: measure on the M3 with `-debug -o:speed` and this per-section output.
 
 ## Memory strategy
 
