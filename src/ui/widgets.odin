@@ -94,6 +94,34 @@ slider_update :: proc(
 	return
 }
 
+// Scissor cuts: every `BeginScissorMode`/`EndScissorMode` sends the pending render batch, so the UI counts them
+// (`--ui-timing` reports them per frame). A package counter: it is debug instrumentation, not state.
+@(private = "file")
+scissor_cuts: int
+
+// begin_scissor starts a scissor on `r` (counted).
+begin_scissor :: proc(r: Rect) {
+	rl.BeginScissorMode(i32(r.x), i32(r.y), i32(r.w), i32(r.h))
+	count_scissor_cut()
+}
+
+// end_scissor ends the scissor (counted).
+end_scissor :: proc() {
+	rl.EndScissorMode()
+	count_scissor_cut()
+}
+
+count_scissor_cut :: proc() {
+	scissor_cuts += 1
+}
+
+// scissor_cuts_take returns the cuts since the last call and resets the count.
+scissor_cuts_take :: proc() -> int {
+	n := scissor_cuts
+	scissor_cuts = 0
+	return n
+}
+
 // ellipsize returns the longest prefix of `text` (cut on rune boundaries) that, followed by `…`, fits in `max_w`; the
 // text itself if it fits; "" if not even `…` fits. `width` measures a string (a fake in tests, `MeasureTextEx` in the
 // app). The result is allocated with `allocator` unless it is `text` itself.
@@ -116,7 +144,8 @@ ellipsize :: proc(
 	for _, i in text {
 		append(&ends, i)
 	}
-	// The width of `prefix + …` never decreases with the prefix length (advances are >= 0), so a binary search
+	// The width of `prefix + …` never decreases with the prefix length (advances are >= 0, and the text has no `\n`,
+	// which `MeasureTextEx` would turn into a line break), so a binary search
 	// finds the longest prefix that fits in O(log n) measures. `lo` is the largest rune count known to fit (0 always
 	// does: `…` alone fits, checked above); `hi` the smallest known not to (the whole text does not fit).
 	lo, hi := 0, len(ends)
@@ -402,8 +431,8 @@ draw_list :: proc(
 	data: rawptr,
 ) {
 	rl.DrawRectangleRec(to_rl(view), HUD_PANEL_COLOR)
-	rl.BeginScissorMode(i32(view.x), i32(view.y), i32(view.w), i32(view.h))
-	defer rl.EndScissorMode()
+	begin_scissor(view)
+	defer end_scissor()
 	first, end := list_visible_range(s, rows, row_h, view)
 	scroll := clamp(s.scroll, 0, list_max_scroll(rows, row_h, view))
 	for i in first ..< end {

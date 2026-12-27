@@ -489,12 +489,19 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		}
 		rlgl.Viewport(0, 0, w, h)
 		ui.hud_draw(font, &v, g, layout, hud_mouse)
+		ui_timing_flush(timing, .Pre_Flush)
+		_ = ui.scissor_cuts_take()
 		tick = ui_timing_start(timing)
 		ui.minimap_draw(font, &minimap, &v, g, minimap_box)
 		ui_timing_stop(timing, tick, .Minimap_Draw)
+		ui_timing_flush(timing, .Minimap_Submit)
 		tick = ui_timing_start(timing)
 		ui.panel_draw(font, &panel, &v, g, pl, content, mouse, &search_ctx)
 		ui_timing_stop(timing, tick, .Panel_Draw)
+		ui_timing_flush(timing, .Panel_Submit)
+		if timing != nil {
+			timing.cuts = ui.scissor_cuts_take()
+		}
 		if focus.help_open {
 			ui.help_draw(font, ui.help_sections(v.modern_available), screen_w, screen_h)
 		}

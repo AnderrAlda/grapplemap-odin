@@ -42,15 +42,23 @@ test_ui_timing_report_sections :: proc(t: ^testing.T) {
 	for i in 1 ..= 100 {
 		tm.frame[.Logic] = f64(i)
 		tm.frame[.Minimap_Draw] = 1
+		tm.frame[.Minimap_Submit] = 0.5
 		tm.frame[.Panel_Draw] = 2
+		tm.frame[.Panel_Submit] = 0.25
+		tm.frame[.Pre_Flush] = 10 // not part of the total
+		tm.cuts = 6
 		ui_timing_end_frame(tm)
 	}
-	testing.expect_value(t, tm.total[0], 4.0)
+	testing.expect_value(t, tm.total[0], 4.75)
 	want :=
-		"ui cpu: frames=100 p50=53.000 p95=98.000 max=103.000 ms\n" +
+		"ui cpu: frames=100 p50=53.750 p95=98.750 max=103.750 ms\n" +
 		"ui cpu: Logic p50=50.000 p95=95.000 max=100.000 ms\n" +
 		"ui cpu: Minimap_Draw p50=1.000 p95=1.000 max=1.000 ms\n" +
-		"ui cpu: Panel_Draw p50=2.000 p95=2.000 max=2.000 ms"
+		"ui cpu: Minimap_Submit p50=0.500 p95=0.500 max=0.500 ms\n" +
+		"ui cpu: Panel_Draw p50=2.000 p95=2.000 max=2.000 ms\n" +
+		"ui cpu: Panel_Submit p50=0.250 p95=0.250 max=0.250 ms\n" +
+		"ui cpu: Pre_Flush p50=10.000 p95=10.000 max=10.000 ms\n" +
+		"ui cpu: flushes p50=6 max=6 (scissor cuts per frame)"
 	testing.expect_value(t, ui_timing_report(tm), want)
 	free_all(context.temp_allocator)
 }
