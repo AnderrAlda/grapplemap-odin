@@ -490,7 +490,7 @@ run_viewer :: proc(state: ^App_State, g: ^core.Graph, start: core.Named_Entity) 
 		rlgl.Viewport(0, 0, w, h)
 		ui.hud_draw(font, &v, g, layout, hud_mouse)
 		ui_timing_flush(timing, .Pre_Flush)
-		_ = ui.scissor_cuts_take()
+		_ = ui.scissor_cuts_take() // reset the cut count before the UI draws
 		tick = ui_timing_start(timing)
 		ui.minimap_draw(font, &minimap, &v, g, minimap_box)
 		ui_timing_stop(timing, tick, .Minimap_Draw)

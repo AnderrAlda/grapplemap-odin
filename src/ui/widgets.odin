@@ -95,7 +95,8 @@ slider_update :: proc(
 }
 
 // Scissor cuts: every `BeginScissorMode`/`EndScissorMode` sends the pending render batch, so the UI counts them
-// (`--ui-timing` reports them per frame). A package counter: it is debug instrumentation, not state.
+// (`--ui-timing` reports them per frame). A package counter that always counts (one integer increment): it is
+// instrumentation, not state.
 @(private = "file")
 scissor_cuts: int
 
