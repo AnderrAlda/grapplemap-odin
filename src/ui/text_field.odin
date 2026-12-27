@@ -178,8 +178,8 @@ draw_text_field :: proc(
 	}
 	caret_x := text_width(font, text[:f.cursor])
 	scroll := max(caret_x + WIDGET_CARET_WIDTH - inner.w, 0)
-	rl.BeginScissorMode(i32(inner.x), i32(inner.y), i32(inner.w), i32(inner.h))
-	defer rl.EndScissorMode()
+	begin_scissor(inner)
+	defer end_scissor()
 	cs := strings.clone_to_cstring(text, context.temp_allocator)
 	rl.DrawTextEx(font, cs, {inner.x - scroll, ty}, FONT_SIZE, HUD_TEXT_SPACING, HUD_TEXT_COLOR)
 	if focused {

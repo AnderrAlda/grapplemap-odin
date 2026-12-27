@@ -211,8 +211,8 @@ help_draw :: proc(font: rl.Font, sections: []Help_Section, screen_w, screen_h: f
 	rl.DrawRectangleRec({0, 0, screen_w, screen_h}, HELP_SCRIM_COLOR)
 	rl.DrawRectangleRec({l.box.x, l.box.y, l.box.w, l.box.h}, PANEL_BACKDROP_COLOR)
 	draw_panel_frame(l.box)
-	rl.BeginScissorMode(i32(l.box.x), i32(l.box.y), i32(l.box.w), i32(l.box.h))
-	defer rl.EndScissorMode()
+	begin_scissor(l.box)
+	defer end_scissor()
 	line :: proc(font: rl.Font, text: string, x, y, w: f32, color: rl.Color) {
 		draw_text_fit(
 			font,

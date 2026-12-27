@@ -318,3 +318,12 @@ test_ellipsize_measure_count :: proc(t: ^testing.T) {
 	testing.expectf(t, c.calls <= limit, "%d measures, limit %d", c.calls, limit)
 	free_all(context.temp_allocator)
 }
+
+@(test)
+test_scissor_cuts_take :: proc(t: ^testing.T) {
+	_ = scissor_cuts_take()
+	count_scissor_cut()
+	count_scissor_cut()
+	testing.expect_value(t, scissor_cuts_take(), 2)
+	testing.expect_value(t, scissor_cuts_take(), 0)
+}
